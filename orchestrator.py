@@ -17,15 +17,15 @@ import cv2
 import numpy as np
 from PIL import Image
 
-log = logging.getLogger("tara-agent")
+log = logging.getLogger("jelly-agent")
 
 CAPTURES_DIR = os.path.join(os.path.dirname(__file__), "captures")
 os.makedirs(CAPTURES_DIR, exist_ok=True)
 
 CONVO_HISTORY: list[dict[str, str]] = []
 
-TARA_SYSTEM = (
-    "You are Tara, a lively, helpful AI assistant running on Dev's Raspberry Pi and ESP32-S3 robot. "
+JELLY_SYSTEM = (
+    "You are Jelly, a lively, helpful AI assistant running on Dev's Raspberry Pi and ESP32-S3 robot. "
     "You are talking directly to Dev. Be natural, warm, and concise (1-2 short spoken sentences). "
     "Never use generic robotic boilerplate like 'ask me or chat with me'. "
     "You have tools. If the user asks you to do something that needs a tool, respond ONLY with a JSON object:\n"
@@ -72,11 +72,16 @@ async def _ollama_tags(base_url: str = "http://127.0.0.1:11434") -> list[str]:
 
 
 async def plan_with_tara_slm(user_text: str) -> tuple[dict, str]:
-    """Ask the local SLM to either call a tool or reply naturally as Tara."""
-    low = user_text.lower()
+    """Ask the local SLM to either call a tool or reply naturally as Jelly."""
+    # Strip optional wake word 'jelly' / 'hey jelly'
+    cleaned = re.sub(r"^(hey\s+|ok\s+|hi\s+)?\b(jelly|jelli|gelly)\b[,:\s]*", "", user_text.strip(), flags=re.IGNORECASE).strip()
+    if not cleaned:
+        return {"tool": "wake"}, "Jelly Wake"
+
+    low = cleaned.lower()
     # Fast path for explicit capture-a-moment command
     if "capture" in low or "record" in low:
-        return {"tool": "capture_moment", "seconds": 30}, "Tara Agent (capture)"
+        return {"tool": "capture_moment", "seconds": 30}, "Jelly Agent (capture)"
 
     base_url = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
     models = await _ollama_tags(base_url)
@@ -91,9 +96,9 @@ async def plan_with_tara_slm(user_text: str) -> tuple[dict, str]:
         model = models[0]
 
     if model:
-        messages = [{"role": "system", "content": TARA_SYSTEM}]
+        messages = [{"role": "system", "content": JELLY_SYSTEM}]
         messages.extend(CONVO_HISTORY[-6:])
-        messages.append({"role": "user", "content": user_text})
+        messages.append({"role": "user", "content": cleaned})
         try:
             payload = {"model": model, "messages": messages, "stream": False}
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as s:
@@ -103,20 +108,20 @@ async def plan_with_tara_slm(user_text: str) -> tuple[dict, str]:
                         raw = data.get("message", {}).get("content", "").strip()
                         parsed = _extract_json(raw)
                         if parsed and "tool" in parsed:
-                            return parsed, f"Tara SLM ({model})"
+                            return parsed, f"Jelly SLM ({model})"
                         if raw:
-                            return {"tool": "reply", "text": raw}, f"Tara SLM ({model})"
+                            return {"tool": "reply", "text": raw}, f"Jelly SLM ({model})"
         except Exception as exc:
             log.warning("Ollama SLM error: %s", exc)
 
     # Fallback router if Ollama is offline
     vision_words = {"hand", "hold", "holding", "see", "look", "camera", "object", "front", "this"}
     if set(re.findall(r"[a-z0-9]+", low)) & vision_words:
-        return {"tool": "see_camera", "question": user_text}, "Tara Fallback"
+        return {"tool": "see_camera", "question": cleaned}, "Jelly Fallback"
     return {
         "tool": "reply",
-        "text": f"Hey Dev, I heard you say {user_text}. Start Ollama on the Pi so I can think even deeper!",
-    }, "Tara Fallback"
+        "text": f"Hey Dev, I heard you say {cleaned}. Start Ollama on the Pi so I can think even deeper!",
+    }, "Jelly Fallback"
 
 
 def _extract_json(raw: str) -> dict | None:
@@ -145,7 +150,7 @@ async def run_vision(jpeg_bytes: bytes, prompt: str) -> tuple[str, str]:
             b64 = base64.b64encode(jpeg_bytes).decode("ascii")
             payload = {
                 "model": vlm,
-                "prompt": f"You are Tara talking to Dev. Answer in 1-2 short spoken sentences: {prompt}",
+                "prompt": f"You are Jelly talking to Dev. Answer in 1-2 short spoken sentences: {prompt}",
                 "images": [b64],
                 "stream": False,
             }
@@ -155,7 +160,7 @@ async def run_vision(jpeg_bytes: bytes, prompt: str) -> tuple[str, str]:
                         data = await r.json()
                         txt = data.get("response", "").strip()
                         if txt:
-                            return txt, f"Tara Vision ({vlm})"
+                            return txt, f"Jelly Vision ({vlm})"
         except Exception as exc:
             log.warning("Ollama VLM error: %s", exc)
 
@@ -165,11 +170,11 @@ async def run_vision(jpeg_bytes: bytes, prompt: str) -> tuple[str, str]:
     if person:
         return (
             f"I can see you right in front of me, Dev! For detailed object detection, pull moondream in Ollama.",
-            "Tara Vision (OpenCV)",
+            "Jelly Vision (OpenCV)",
         )
     return (
         f"I checked the {w} by {h} camera view, Dev, and I don't see a face clearly. Pull moondream in Ollama for object recognition.",
-        "Tara Vision (OpenCV)",
+        "Jelly Vision (OpenCV)",
     )
 
 

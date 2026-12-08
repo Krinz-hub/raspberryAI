@@ -440,10 +440,14 @@ async def api_ask(request: web.Request) -> web.Response:
         action, model = await plan_with_tara_slm(text)
         tool = action.get("tool", "reply")
 
-        if tool == "capture_moment":
+        if tool == "wake":
+            await _send_esp_cmd(source, "BEEP")
+            await _send_esp_cmd(source, "FACE:LISTENING")
+            reply = "Yes Dev? I am awake and listening."
+        elif tool == "capture_moment":
             secs = max(5, min(60, int(action.get("seconds", 30))))
             await _send_esp_cmd(source, "FACE:RECORDING")
-            st["last_model"] = "Tara Agent (Recording 30s)"
+            st["last_model"] = "Jelly Agent (Recording 30s)"
             st["last_event"] = f"Recording {secs}s moment..."
             _, _, reply = await capture_moment_video(source, seconds=secs)
         elif tool == "see_camera":
@@ -520,8 +524,8 @@ async def presence_loop(app: web.Application) -> None:
                 last_greet = now
                 st["busy"] = True
                 try:
-                    greeting = "Hi Dev, how can I help you? I am Tara."
-                    st["last_model"] = "Tara Presence (OpenCV)"
+                    greeting = "Hi Dev, how can I help you? I am Jelly."
+                    st["last_model"] = "Jelly Presence (OpenCV)"
                     st["last_event"] = greeting
                     await _send_esp_cmd(source, "FACE:HAPPY")
                     await _speak_on_esp(app, greeting)
@@ -596,7 +600,7 @@ def main() -> None:
 
     app = web.Application()
     app["pcs"] = set()
-    app["state"] = {"busy": False, "last_event": "", "last_model": "Tara: Idle"}
+    app["state"] = {"busy": False, "last_event": "", "last_model": "Jelly: Idle"}
     app["source"] = SerialSource(args.serial) if args.serial else MJPEGSource(args.url)
     app.on_startup.append(on_startup)
     app.on_shutdown.append(on_shutdown)

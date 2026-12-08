@@ -45,7 +45,8 @@
         <span id="ice" class="mut">ICE: new</span>
       </div>
       <div class="row">
-        <button onclick="askAI('Tara capture a moment')">Capture 30s</button>
+        <button id="wakeBtn" onclick="toggleWake()">Wake: Jelly OFF</button>
+        <button onclick="askAI('Jelly capture a moment')">Capture 30s</button>
         <button id="snap">Snapshot</button>
         <button id="reconnect" class="pri">Reconnect</button>
       </div>
@@ -53,11 +54,11 @@
 
     <div class="card panel" style="gap:8px;">
       <div class="row">
-        <input id="askInput" type="text" placeholder="Talk to Tara (e.g. 'What is in my hand?' or 'Tara capture')..." />
+        <input id="askInput" type="text" placeholder="Say 'Jelly ...' or type a command (e.g. 'What is in my hand?')..." />
         <button id="voiceBtn" onclick="startVoice()">Voice</button>
-        <button class="pri" onclick="askAI()">Ask Tara</button>
+        <button class="pri" onclick="askAI()">Ask Jelly</button>
       </div>
-      <div id="aiReply" class="reply mut">Tara is ready.</div>
+      <div id="aiReply" class="reply mut">Jelly is ready. Enable "Wake: Jelly" to wake her hands-free!</div>
     </div>
 
     <div class="grid">
@@ -83,7 +84,7 @@
         </div>
 
         <div>
-          <div class="lbl">Tara Face Animation</div>
+          <div class="lbl">Jelly Face Animation</div>
           <div class="btns3">
             <button onclick="sendCmd('FACE:IDLE')">Idle</button>
             <button onclick="sendCmd('FACE:LISTENING')">Listen</button>
@@ -176,6 +177,62 @@
     }
 
     $("askInput").addEventListener("keydown", (e) => { if (e.key === "Enter") askAI(); });
+
+    let wakeActive = false;
+    let wakeRec = null;
+    let wakeArmedUntil = 0;
+
+    function toggleWake() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) { $("aiReply").textContent = "SpeechRecognition not supported in this browser."; return; }
+      wakeActive = !wakeActive;
+      $("wakeBtn").textContent = wakeActive ? "Wake: Jelly ON" : "Wake: Jelly OFF";
+      $("wakeBtn").className = wakeActive ? "on" : "";
+      if (wakeActive) {
+        startWakeLoop();
+      } else if (wakeRec) {
+        wakeRec.stop();
+        wakeRec = null;
+      }
+    }
+
+    function startWakeLoop() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR || !wakeActive) return;
+      wakeRec = new SR();
+      wakeRec.lang = "en-US";
+      wakeRec.continuous = true;
+      wakeRec.interimResults = false;
+      wakeRec.onresult = (ev) => {
+        const res = ev.results[ev.results.length - 1];
+        if (!res || !res.isFinal) return;
+        const txt = res[0].transcript.trim();
+        const low = txt.toLowerCase();
+        const hasWake = /\b(jelly|jelli|gelly|jolly)\b/.test(low);
+        if (hasWake) {
+          const stripped = txt.replace(/^(hey\s+|ok\s+|hi\s+)?\b(jelly|jelli|gelly|jolly)\b[,:\s]*/i, "").trim();
+          $("askInput").value = txt;
+          if (!stripped) {
+            wakeArmedUntil = Date.now() + 10000;
+            askAI("jelly");
+          } else {
+            wakeArmedUntil = 0;
+            askAI(stripped);
+          }
+        } else if (Date.now() < wakeArmedUntil) {
+          wakeArmedUntil = 0;
+          $("askInput").value = txt;
+          askAI(txt);
+        }
+      };
+      wakeRec.onend = () => {
+        if (wakeActive) setTimeout(startWakeLoop, 300);
+      };
+      wakeRec.onerror = () => {
+        if (wakeActive) setTimeout(startWakeLoop, 800);
+      };
+      wakeRec.start();
+    }
 
     function startVoice() {
       const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
