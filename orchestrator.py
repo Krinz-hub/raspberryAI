@@ -72,56 +72,73 @@ async def _ollama_tags(base_url: str = "http://127.0.0.1:11434") -> list[str]:
 
 
 async def plan_with_tara_slm(user_text: str) -> tuple[dict, str]:
-    """Ask the local SLM to either call a tool or reply naturally as Jelly."""
+    """Route manual commands directly to ESP32/Pi tools (optional Ollama if USE_OLLAMA=1)."""
     # Strip optional wake word 'jelly' / 'hey jelly'
-    cleaned = re.sub(r"^(hey\s+|ok\s+|hi\s+)?\b(jelly|jelli|gelly)\b[,:\s]*", "", user_text.strip(), flags=re.IGNORECASE).strip()
+    cleaned = re.sub(r"^(hey\s+|ok\s+|hi\s+)?\b(jelly|jelli|gelly|jolly)\b[,:\s]*", "", user_text.strip(), flags=re.IGNORECASE).strip()
     if not cleaned:
         return {"tool": "wake"}, "Jelly Wake"
 
     low = cleaned.lower()
-    # Fast path for explicit capture-a-moment command
+    words = set(re.findall(r"[a-z0-9]+", low))
+
+    # Instant manual command routing (no Ollama needed)
     if "capture" in low or "record" in low:
-        return {"tool": "capture_moment", "seconds": 30}, "Jelly Agent (capture)"
+        return {"tool": "capture_moment", "seconds": 30}, "Jelly Action (Capture)"
+    if any(s in words for s in ("blush", "angry", "happy", "sleepy", "sleeping", "random", "idle")):
+        for s in ("blush", "angry", "happy", "sleepy", "sleeping", "random", "idle"):
+            if s in words:
+                return {"tool": "set_face", "state": s}, "Jelly Action (Face)"
+    if "sleep" in words:
+        return {"tool": "set_face", "state": "sleeping"}, "Jelly Action (Face)"
+    if "tft off" in low or "screen off" in low or "display off" in low:
+        return {"tool": "set_tft", "mode": "off"}, "Jelly Action (TFT)"
+    if "tft cam" in low or "camera on screen" in low or "show camera" in low:
+        return {"tool": "set_tft", "mode": "cam"}, "Jelly Action (TFT)"
+    if "tft face" in low or "show face" in low:
+        return {"tool": "set_tft", "mode": "face"}, "Jelly Action (TFT)"
+    for snd in ("chime", "beep", "siren", "scale"):
+        if snd in words:
+            return {"tool": "play_sound", "preset": snd}, "Jelly Action (Sound)"
+    if any(w in words for w in ("status", "temp", "temperature", "ram", "cpu", "health")):
+        return {"tool": "system_status"}, "Jelly Action (Pi Status)"
+    if words & {"hand", "hold", "holding", "see", "look", "camera", "object", "front", "this"}:
+        return {"tool": "see_camera", "question": cleaned}, "Jelly Action (Vision)"
 
-    base_url = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
-    models = await _ollama_tags(base_url)
-    preferred = os.environ.get("SLM_MODEL", "")
-    model = preferred if preferred in models else ""
-    if not model:
-        for m in models:
-            if not any(v in m.lower() for v in ("moondream", "vl", "llava", "vision")):
-                model = m
-                break
-    if not model and models:
-        model = models[0]
+    # Optional Ollama SLM only when USE_OLLAMA=1
+    if os.environ.get("USE_OLLAMA", "0") == "1":
+        base_url = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
+        models = await _ollama_tags(base_url)
+        preferred = os.environ.get("SLM_MODEL", "")
+        model = preferred if preferred in models else ""
+        if not model:
+            for m in models:
+                if not any(v in m.lower() for v in ("moondream", "vl", "llava", "vision")):
+                    model = m
+                    break
+        if not model and models:
+            model = models[0]
+        if model:
+            messages = [{"role": "system", "content": JELLY_SYSTEM}]
+            messages.extend(CONVO_HISTORY[-6:])
+            messages.append({"role": "user", "content": cleaned})
+            try:
+                payload = {"model": model, "messages": messages, "stream": False}
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as s:
+                    async with s.post(f"{base_url}/api/chat", json=payload) as r:
+                        if r.status == 200:
+                            data = await r.json()
+                            raw = data.get("message", {}).get("content", "").strip()
+                            parsed = _extract_json(raw)
+                            if parsed and "tool" in parsed:
+                                return parsed, f"Jelly SLM ({model})"
+                            if raw:
+                                return {"tool": "reply", "text": raw}, f"Jelly SLM ({model})"
+            except Exception as exc:
+                log.warning("Ollama SLM error: %s", exc)
 
-    if model:
-        messages = [{"role": "system", "content": JELLY_SYSTEM}]
-        messages.extend(CONVO_HISTORY[-6:])
-        messages.append({"role": "user", "content": cleaned})
-        try:
-            payload = {"model": model, "messages": messages, "stream": False}
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as s:
-                async with s.post(f"{base_url}/api/chat", json=payload) as r:
-                    if r.status == 200:
-                        data = await r.json()
-                        raw = data.get("message", {}).get("content", "").strip()
-                        parsed = _extract_json(raw)
-                        if parsed and "tool" in parsed:
-                            return parsed, f"Jelly SLM ({model})"
-                        if raw:
-                            return {"tool": "reply", "text": raw}, f"Jelly SLM ({model})"
-        except Exception as exc:
-            log.warning("Ollama SLM error: %s", exc)
-
-    # Fallback router if Ollama is offline
-    vision_words = {"hand", "hold", "holding", "see", "look", "camera", "object", "front", "this"}
-    if set(re.findall(r"[a-z0-9]+", low)) & vision_words:
-        return {"tool": "see_camera", "question": cleaned}, "Jelly Fallback"
-    return {
-        "tool": "reply",
-        "text": f"Hey Dev, I heard you say {cleaned}. Start Ollama on the Pi so I can think even deeper!",
-    }, "Jelly Fallback"
+    if words & {"hi", "hello", "hey"}:
+        return {"tool": "reply", "text": "Hi Dev! I am Jelly. Tell me a command like blush, capture, beep, or show camera."}, "Jelly Command"
+    return {"tool": "reply", "text": f"Got it Dev: {cleaned}."}, "Jelly Command"
 
 
 def _extract_json(raw: str) -> dict | None:
