@@ -568,6 +568,7 @@ async def _speak_on_esp(app: web.Application, text: str) -> None:
     await _send_esp_cmd(source, "FACE:SPEAKING")
     pcm = await loop.run_in_executor(None, text_to_pcm_16k, text)
     if pcm:
+        log.info("Speaking %d bytes PCM on ESP32: %s", len(pcm), text[:80])
         if isinstance(source, WebSocketSource):
             await source.play_pcm_async(pcm)
         elif isinstance(source, SerialSource):
@@ -579,6 +580,8 @@ async def _speak_on_esp(app: web.Application, text: str) -> None:
                     await session.post(base + "/play_pcm", data=pcm)
             except Exception as exc:
                 log.warning("HTTP play_pcm failed: %s", exc)
+    else:
+        log.warning("TTS returned empty PCM (install espeak-ng on Pi) for: %s", text[:80])
 
 
 async def api_cmd(request: web.Request) -> web.Response:
@@ -809,8 +812,9 @@ async def api_listen(request: web.Request) -> web.Response:
             await _send_esp_cmd(source, "FACE:IDLE")
             return web.json_response({"ok": False, "error": "No audio from ESP32 mic"}, status=503)
         loop = asyncio.get_running_loop()
-        txt = await loop.run_in_executor(None, transcribe_pcm_16k, pcm, 120.0)
+        txt = await loop.run_in_executor(None, transcribe_pcm_16k, pcm, 60.0)
         if not txt:
+            await _speak_on_esp(request.app, "I didn't catch that, Dev.")
             await _send_esp_cmd(source, "FACE:IDLE")
             return web.json_response({"ok": False, "error": "Could not hear speech clearly"}, status=200)
     finally:
@@ -846,7 +850,7 @@ async def esp_wake_loop(app: web.Application) -> None:
                     # Follow up with a 4s command recording from the ESP32 mic
                     await _send_esp_cmd(source, "FACE:LISTENING")
                     cmd_pcm = await _record_esp_mic(source, sec=4)
-                    cmd_txt = await loop.run_in_executor(None, transcribe_pcm_16k, cmd_pcm, 150.0)
+                    cmd_txt = await loop.run_in_executor(None, transcribe_pcm_16k, cmd_pcm, 60.0)
                     if cmd_txt:
                         await process_jelly_query(app, cmd_txt)
                     else:
