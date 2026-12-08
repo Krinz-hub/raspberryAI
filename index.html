@@ -582,9 +582,16 @@
       <div class="left-col">
         <div class="card">
           <div class="video-wrap" id="videoStage">
-            <video id="video" autoplay playsinline muted></video>
+            <div id="videoPaused" style="text-align:center;padding:24px;display:grid;gap:10px;place-items:center;">
+              <div style="font-size:28px;">📷</div>
+              <div style="font-weight:600;font-size:14px;">Live Video Disabled (Low-Latency Mode)</div>
+              <div class="mut" style="font-size:12px;">Snap Photo, TFT Cam, Voice &amp; AI Commands are active</div>
+              <button class="pri sm" onclick="toggleVideoStream()">▶ Enable Video</button>
+            </div>
+            <video id="video" autoplay playsinline muted style="display:none;"></video>
             <img id="mjpg" style="display:none;" alt="Live MJPEG Stream" />
             <div class="video-hud">
+              <button id="vidToggleBtn" onclick="toggleVideoStream()">▶ Video OFF</button>
               <button id="modeBtn" onclick="toggleStreamMode()">Stream: Auto</button>
               <button onclick="toggleFlip('h')">⇄ Flip H</button>
               <button onclick="toggleFlip('v')">⇅ Flip V</button>
@@ -592,7 +599,7 @@
             </div>
           </div>
           <div class="video-foot">
-            <span id="vstats">Waiting for video...</span>
+            <span id="vstats">Video stream paused</span>
             <span id="src">wss://tailscale-funnel/ws/esp</span>
           </div>
         </div>
@@ -1083,6 +1090,8 @@
         }
         if (d.esp_connected === false) {
           setStatus("ESP32 Offline", "err");
+        } else if (!videoEnabled) {
+          setStatus("ESP32 Online (Video OFF)", "ok");
         } else if (forceMjpeg) {
           setStatus("Live (MJPEG)", "ok");
         }
@@ -1090,9 +1099,31 @@
       } catch { }
     }
 
+    let videoEnabled = false;
+    async function toggleVideoStream() {
+      videoEnabled = !videoEnabled;
+      $("vidToggleBtn").textContent = videoEnabled ? "⏹ Video ON" : "▶ Video OFF";
+      $("vidToggleBtn").className = videoEnabled ? "on" : "";
+      if (videoEnabled) {
+        $("videoPaused").style.display = "none";
+        await sendCmd("WS_VID_ON");
+        startWebRTC().catch(() => useMjpeg("Live (MJPEG)"));
+      } else {
+        if (statsTimer) clearInterval(statsTimer);
+        if (pc) { pc.close(); pc = null; }
+        $("video").style.display = "none";
+        $("mjpg").style.display = "none";
+        $("mjpg").src = "";
+        $("videoPaused").style.display = "grid";
+        $("vstats").textContent = "Video stream paused";
+        setStatus("ESP32 Online (Video OFF)", "ok");
+        await sendCmd("WS_VID_OFF");
+      }
+    }
+
     if (forceMjpeg) $("modeBtn").textContent = "Stream: MJPEG";
-    $("reconnect").onclick = () => startWebRTC().catch(() => useMjpeg("Live (MJPEG)"));
-    startWebRTC().catch(() => useMjpeg("Live (MJPEG)"));
+    $("reconnect").onclick = () => { if (videoEnabled) startWebRTC().catch(() => useMjpeg("Live (MJPEG)")); };
+    setStatus("ESP32 Online (Video OFF)", "ok");
     pollPiStats();
     loadCaptures();
     setInterval(pollPiStats, 3000);

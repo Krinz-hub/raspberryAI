@@ -157,6 +157,24 @@ class WebSocketSource:
         except asyncio.TimeoutError:
             return b""
 
+    async def request_snapshot_async(self, timeout: float = 3.0) -> bytes | None:
+        if not self.ws or self.ws.closed:
+            return self.latest_jpeg
+        old_seq = self.frame_seq
+        if not await self.send_command_async("SNAP"):
+            return self.latest_jpeg
+        deadline = asyncio.get_running_loop().time() + timeout
+        async with self.cond:
+            while self.frame_seq == old_seq:
+                rem = deadline - asyncio.get_running_loop().time()
+                if rem <= 0:
+                    break
+                try:
+                    await asyncio.wait_for(self.cond.wait(), timeout=rem)
+                except asyncio.TimeoutError:
+                    break
+            return self.latest_jpeg
+
     async def handle_ws(self, request: web.Request) -> web.WebSocketResponse:
         expected = os.environ.get("ESP_WS_TOKEN", "jelly-lab-2026")
         if expected and request.query.get("token", "") != expected:
@@ -569,7 +587,7 @@ async def api_cmd(request: web.Request) -> web.Response:
     allowed = {
         "CHIME", "BEEP", "SIREN", "SCALE", "ECHO_ON", "ECHO_OFF",
         "TFT_ON", "TFT_OFF", "TFT_FACE", "TFT_CAM",
-        "RECAL", "CAM_FLIP", "CAM_MIRROR",
+        "RECAL", "CAM_FLIP", "CAM_MIRROR", "SNAP", "WS_VID_ON", "WS_VID_OFF",
         "FACE:IDLE", "FACE:LISTENING", "FACE:THINKING", "FACE:SCANNING",
         "FACE:SPEAKING", "FACE:HAPPY", "FACE:SLEEPY", "FACE:SLEEPING",
         "FACE:RECORDING", "FACE:BLUSH", "FACE:ANGRY", "FACE:BLINK", "FACE:RANDOM",
@@ -614,7 +632,11 @@ async def process_jelly_query(app: web.Application, text: str) -> dict:
             await _send_esp_cmd(source, "FACE:LISTENING")
             reply = "Yes Dev? I am awake and listening."
         elif tool in ("capture_photo", "capture_moment"):
-            jpeg = source.latest_jpeg
+            jpeg = (
+                await source.request_snapshot_async()
+                if isinstance(source, WebSocketSource)
+                else source.latest_jpeg
+            )
             if jpeg:
                 await _send_esp_cmd(source, "BEEP")
                 await _send_esp_cmd(source, "FACE:HAPPY")
@@ -628,8 +650,13 @@ async def process_jelly_query(app: web.Application, text: str) -> dict:
         elif tool == "see_camera":
             await _send_esp_cmd(source, "FACE:SCANNING")
             q = str(action.get("question", text))
-            if source.latest_jpeg:
-                reply, model = await run_vision(source.latest_jpeg, q)
+            jpeg = (
+                await source.request_snapshot_async()
+                if isinstance(source, WebSocketSource)
+                else source.latest_jpeg
+            )
+            if jpeg:
+                reply, model = await run_vision(jpeg, q)
             else:
                 reply, model = "I cannot see a camera frame yet, Dev.", "Jelly Vision"
         elif tool == "play_sound":
@@ -706,6 +733,8 @@ async def api_photo(request: web.Request) -> web.Response:
                         jpeg = await resp.read()
         except Exception:
             pass
+    if not jpeg and isinstance(source, WebSocketSource):
+        jpeg = await source.request_snapshot_async()
     if not jpeg:
         jpeg = source.latest_jpeg
     if not jpeg:

@@ -414,6 +414,7 @@ static String funnelHost =
     ""; // Set via Serial "FUNNEL <host>" or /funnel?host=...
 static String funnelToken = "jelly-lab-2026";
 static bool wsConnected = false;
+static bool wsVideoEnabled = false;
 static unsigned long lastWsFrameMs = 0;
 static bool serialStreamMode = false;
 static bool camVflip = true;
@@ -1131,6 +1132,20 @@ void handleSerialCommand(const String &cmd) {
     sensor_t *s = esp_camera_sensor_get();
     if (s)
       s->set_hmirror(s, camHmirror ? 1 : 0);
+  } else if (cmd == "WS_VID_ON") {
+    wsVideoEnabled = true;
+  } else if (cmd == "WS_VID_OFF") {
+    wsVideoEnabled = false;
+  } else if (cmd == "SNAP") {
+    if (wsConnected) {
+      camera_fb_t *fb = esp_camera_fb_get();
+      if (fb) {
+        if (fb->len <= 65536) {
+          webSocket.sendBIN(fb->buf, fb->len);
+        }
+        esp_camera_fb_return(fb);
+      }
+    }
   } else if (cmd.startsWith("MIC_SAMPLE ")) {
     int sec = cmd.substring(11).toInt();
     sendSerialMicPcm(sec > 0 ? sec : 2);
@@ -1254,7 +1269,7 @@ void loop() {
 
   bool needHttp = streamClient && streamClient.connected();
   bool needTftCam = (tftReady && tftMode == TFT_CAM);
-  bool needWsFrame = wsConnected && (millis() - lastWsFrameMs >= 125);
+  bool needWsFrame = wsConnected && wsVideoEnabled && (millis() - lastWsFrameMs >= 125);
   if (needHttp || serialStreamMode || needTftCam || needWsFrame) {
     camera_fb_t *fb = esp_camera_fb_get();
     if (fb) {
