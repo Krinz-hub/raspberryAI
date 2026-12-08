@@ -78,8 +78,15 @@ if ! command -v ollama >/dev/null 2>&1; then
   fi
 fi
 if command -v ollama >/dev/null 2>&1; then
-  if [ "$OS_NAME" = "Linux" ] && command -v systemctl >/dev/null 2>&1; then
-    sudo systemctl enable --now ollama || true
+  if [ "$OS_NAME" = "Linux" ] && command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files ollama.service 2>/dev/null | grep -q ollama.service; then
+    sudo systemctl enable --now ollama 2>/dev/null || true
+  fi
+  if ! curl -fsS http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+    nohup ollama serve >/tmp/ollama.log 2>&1 &
+    for _ in 1 2 3 4 5; do
+      curl -fsS http://127.0.0.1:11434/api/tags >/dev/null 2>&1 && break
+      sleep 1
+    done
   fi
   if ! ollama list 2>/dev/null | grep -q "^${OLLAMA_MODEL}"; then
     echo "Pulling local model $OLLAMA_MODEL..."
@@ -115,9 +122,14 @@ RestartSec=3
 WantedBy=multi-user.target
 EOF
   sudo systemctl daemon-reload
-  sudo systemctl enable tara-ai-lab.service
-  sudo systemctl restart tara-ai-lab.service
-  echo "Service tara-ai-lab.service is running! Logs: journalctl -u tara-ai-lab -f"
+  sudo systemctl unmask tara-ai-lab.service 2>/dev/null || true
+  if sudo systemctl enable tara-ai-lab.service 2>/dev/null && sudo systemctl restart tara-ai-lab.service; then
+    echo "Service tara-ai-lab.service is running! Logs: journalctl -u tara-ai-lab -f"
+  else
+    echo "Warning: systemd enable/restart failed; starting in background with nohup..."
+    pkill -f "webrtc_server.py" || true
+    WAKE_WORD="$WAKE_WORD" USE_OLLAMA=1 SLM_MODEL="$OLLAMA_MODEL" PORT="$PORT" HOST="$HOST" ESP_WS_TOKEN="$ESP_WS_TOKEN" nohup "$REPO_DIR/start.sh" >/tmp/tara-ai-lab.log 2>&1 &
+  fi
 fi
 
 echo ""
