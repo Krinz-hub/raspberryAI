@@ -768,10 +768,39 @@ void connectWiFi() {
 
 void handleSerialCommand(const String &cmd);
 
+const char *faceStateName() {
+  switch (faceState) {
+  case FACE_LISTENING: return "LISTENING";
+  case FACE_THINKING: return "THINKING";
+  case FACE_SCANNING: return "SCANNING";
+  case FACE_SPEAKING: return "SPEAKING";
+  case FACE_HAPPY: return "HAPPY";
+  case FACE_SLEEPY: return "SLEEPY";
+  case FACE_SLEEPING: return "SLEEPING";
+  case FACE_RECORDING: return "RECORDING";
+  case FACE_BLUSH: return "BLUSH";
+  case FACE_ANGRY: return "ANGRY";
+  default: return "IDLE";
+  }
+}
+
+void sendWsStatus(const String &lastCmd) {
+  if (!wsConnected)
+    return;
+  const char *tftStr =
+      tftMode == TFT_CAM ? "CAM" : (tftMode == TFT_OFF ? "OFF" : "FACE");
+  String json = String("{\"type\":\"esp_status\",\"tft\":\"") + tftStr +
+                "\",\"face\":\"" + faceStateName() +
+                "\",\"echo\":" + (echoMode ? "true" : "false") +
+                ",\"cmd\":\"" + lastCmd + "\"}";
+  webSocket.sendTXT(json);
+}
+
 void onWsEvent(WStype_t type, uint8_t *payload, size_t length) {
   if (type == WStype_CONNECTED) {
     wsConnected = true;
     Serial.println("[WSS] Connected to Raspberry Pi Tailscale Funnel!");
+    sendWsStatus("CONNECTED");
   } else if (type == WStype_DISCONNECTED) {
     wsConnected = false;
     Serial.println("[WSS] Disconnected");
@@ -1049,7 +1078,6 @@ void handleSerialCommand(const String &cmd) {
     startFunnelClient();
   } else if (cmd.startsWith("FACE:")) {
     setFaceStateByName(cmd.substring(5));
-    setTftMode(TFT_FACE);
   } else if (cmd == "AUDIO_RAW") {
     unsigned long lastRx = millis();
     int16_t monoBuf[512];
@@ -1121,6 +1149,9 @@ void handleSerialCommand(const String &cmd) {
       }
     }
     Serial.setTimeout(50);
+  }
+  if (cmd != "AUDIO_RAW" && !cmd.startsWith("MIC_SAMPLE ")) {
+    sendWsStatus(cmd);
   }
 }
 

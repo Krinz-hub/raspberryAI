@@ -302,7 +302,10 @@
       <div class="right-col">
         <div class="card panel">
           <div>
-            <div class="lbl">TFT Display Mode</div>
+            <div class="lbl">
+              <span>TFT Display Mode</span>
+              <span id="espDisplayBadge" class="badge" style="text-transform:none;letter-spacing:0;">ESP: --</span>
+            </div>
             <div class="btns3">
               <button id="tftFace" class="on" onclick="setTft('TFT_FACE')">🤖 Face</button>
               <button id="tftCam" onclick="setTft('TFT_CAM')">📷 Cam</button>
@@ -700,6 +703,18 @@
           wakeActive = d.wake_enabled;
           $("wakeBtn").textContent = wakeActive ? "🎙️ Wake: Jelly ON" : "🎙️ Wake: OFF";
           $("wakeBtn").className = wakeActive ? "on" : "";
+        }
+        if (d.esp_state) {
+          const es = d.esp_state;
+          const label = es.tft === "CAM" ? "📷 Direct Cam" : (es.tft === "OFF" ? "🌙 OFF" : `🤖 Face (${es.face || "IDLE"})`);
+          $("espDisplayBadge").textContent = "ESP: " + label;
+          $("espDisplayBadge").className = "badge " + (es.tft === "OFF" ? "" : "ok");
+          $("tftFace").className = es.tft === "FACE" ? "on" : "";
+          $("tftCam").className = es.tft === "CAM" ? "on" : "";
+          $("tftOff").className = es.tft === "OFF" ? "on" : "";
+          document.querySelectorAll("#faceGrid button").forEach((b) => b.classList.toggle("on", b.dataset.face === es.face));
+          $("echoOn").className = es.echo ? "on" : "";
+          $("echoOff").className = es.echo ? "" : "on";
         }
         if (d.esp_connected === false) {
           setStatus("ESP32 Offline", "err");

@@ -107,6 +107,7 @@ class WebSocketSource:
         self._mic_event = asyncio.Event()
         self._mic_pcm: bytes = b""
         self._send_lock = asyncio.Lock()
+        self.esp_state: dict = {"tft": "FACE", "face": "IDLE", "echo": False, "cmd": ""}
 
     def start(self) -> None:
         self._loop = asyncio.get_running_loop()
@@ -182,7 +183,17 @@ class WebSocketSource:
                             self.frame_seq += 1
                             self.cond.notify_all()
                 elif msg.type == aiohttp.WSMsgType.TEXT:
-                    log.info("ESP32 WS msg: %s", msg.data)
+                    try:
+                        payload = json.loads(msg.data)
+                        if isinstance(payload, dict) and payload.get("type") == "esp_status":
+                            self.esp_state = {
+                                "tft": payload.get("tft", "FACE"),
+                                "face": payload.get("face", "IDLE"),
+                                "echo": bool(payload.get("echo", False)),
+                                "cmd": payload.get("cmd", ""),
+                            }
+                    except Exception:
+                        log.info("ESP32 WS msg: %s", msg.data)
                 elif msg.type == aiohttp.WSMsgType.ERROR:
                     log.warning("ESP32 WS error: %s", ws.exception())
         finally:
@@ -498,6 +509,7 @@ async def api_stats(request: web.Request) -> web.Response:
         if isinstance(source, WebSocketSource)
         else True
     )
+    data["esp_state"] = getattr(source, "esp_state", None)
     data["last_event"] = st.get("last_event", "")
     data["last_model"] = st.get("last_model", "Jelly: Idle")
     data["wake_enabled"] = st.get("wake_enabled", False)
