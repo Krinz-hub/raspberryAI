@@ -17,7 +17,14 @@ from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
 from av import VideoFrame
 from PIL import Image
 
-from orchestrator import route_intent, run_slm, run_vision, text_to_pcm_16k
+from orchestrator import (
+    CONVO_HISTORY,
+    capture_moment_video,
+    detect_person_in_frame,
+    plan_with_tara_slm,
+    run_vision,
+    text_to_pcm_16k,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("esp32-webrtc")
@@ -321,6 +328,8 @@ async def api_stats(request: web.Request) -> web.Response:
     data["frame_seq"] = source.frame_seq
     data["stream_url"] = source.url
     data["has_frame"] = source.latest_jpeg is not None
+    data["last_event"] = request.app.get("last_event", "")
+    data["last_model"] = request.app.get("last_model", "Tara: Idle")
     return web.json_response(data)
 
 
@@ -348,13 +357,31 @@ async def _send_esp_cmd(source, cmd: str) -> bool:
         return False
 
 
+async def _speak_on_esp(app: web.Application, text: str) -> None:
+    source = app["source"]
+    loop = asyncio.get_running_loop()
+    await _send_esp_cmd(source, "FACE:SPEAKING")
+    pcm = await loop.run_in_executor(None, text_to_pcm_16k, text)
+    if pcm:
+        if isinstance(source, SerialSource):
+            await loop.run_in_executor(None, source.play_pcm, pcm)
+        else:
+            base = source.url.replace(":81/stream", "")
+            try:
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
+                    await session.post(base + "/play_pcm", data=pcm)
+            except Exception as exc:
+                log.warning("HTTP play_pcm failed: %s", exc)
+
+
 async def api_cmd(request: web.Request) -> web.Response:
     body = await request.json()
     cmd = str(body.get("cmd", "")).strip().upper()
     allowed = {
         "CHIME", "BEEP", "SIREN", "SCALE", "ECHO_ON", "ECHO_OFF",
         "TFT_ON", "TFT_OFF", "TFT_FACE", "TFT_CAM",
-        "FACE:IDLE", "FACE:LISTENING", "FACE:THINKING", "FACE:SCANNING", "FACE:SPEAKING", "FACE:HAPPY",
+        "FACE:IDLE", "FACE:LISTENING", "FACE:THINKING", "FACE:SCANNING",
+        "FACE:SPEAKING", "FACE:HAPPY", "FACE:SLEEPY", "FACE:SLEEPING", "FACE:RECORDING",
     }
     if cmd not in allowed:
         return web.json_response({"ok": False, "error": "invalid cmd"}, status=400)
@@ -369,51 +396,85 @@ async def api_ask(request: web.Request) -> web.Response:
         return web.json_response({"ok": False, "error": "empty text"}, status=400)
 
     source = request.app["source"]
-    intent = route_intent(text)
-    loop = asyncio.get_running_loop()
-
-    if intent == "vision":
-        await _send_esp_cmd(source, "FACE:SCANNING")
-        if source.latest_jpeg:
-            reply, model = await run_vision(source.latest_jpeg, text)
-        else:
-            reply, model = "No camera frame available yet.", "Vision"
-    elif intent == "device":
-        await _send_esp_cmd(source, "FACE:HAPPY")
-        low = text.lower()
-        if "beep" in low:
-            await _send_esp_cmd(source, "BEEP")
-        elif "siren" in low:
-            await _send_esp_cmd(source, "SIREN")
-        elif "tft off" in low or "turn off screen" in low:
-            await _send_esp_cmd(source, "TFT_OFF")
-        elif "tft cam" in low:
-            await _send_esp_cmd(source, "TFT_CAM")
-        else:
-            await _send_esp_cmd(source, "CHIME")
-        reply, model = "Done!", "Device Control"
-    else:
+    request.app["busy"] = True
+    try:
         await _send_esp_cmd(source, "FACE:THINKING")
-        reply, model = await run_slm(text)
+        action, model = await plan_with_tara_slm(text)
+        tool = action.get("tool", "reply")
 
-    await _send_esp_cmd(source, "FACE:SPEAKING")
-    pcm = await loop.run_in_executor(None, text_to_pcm_16k, reply)
-    if pcm:
-        if isinstance(source, SerialSource):
-            await loop.run_in_executor(None, source.play_pcm, pcm)
+        if tool == "capture_moment":
+            secs = max(5, min(60, int(action.get("seconds", 30))))
+            await _send_esp_cmd(source, "FACE:RECORDING")
+            request.app["last_model"] = "Tara Agent (Recording 30s)"
+            request.app["last_event"] = f"Recording {secs}s moment..."
+            _, _, reply = await capture_moment_video(source, seconds=secs)
+        elif tool == "see_camera":
+            await _send_esp_cmd(source, "FACE:SCANNING")
+            q = str(action.get("question", text))
+            if source.latest_jpeg:
+                reply, model = await run_vision(source.latest_jpeg, q)
+            else:
+                reply, model = "I cannot see a camera frame yet, Dev.", "Tara Vision"
+        elif tool == "play_sound":
+            preset = str(action.get("preset", "chime")).upper()
+            if preset not in ("CHIME", "BEEP", "SIREN", "SCALE"):
+                preset = "CHIME"
+            await _send_esp_cmd(source, preset)
+            reply = f"Played the {preset.lower()} sound for you, Dev."
+        elif tool == "set_tft":
+            mode = str(action.get("mode", "face")).lower()
+            cmd = "TFT_CAM" if mode == "cam" else ("TFT_OFF" if mode == "off" else "TFT_FACE")
+            await _send_esp_cmd(source, cmd)
+            reply = f"Switched the display to {mode} mode, Dev."
         else:
-            base = source.url.replace(":81/stream", "")
-            try:
-                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
-                    await session.post(base + "/play_pcm", data=pcm)
-            except Exception as exc:
-                log.warning("HTTP play_pcm failed: %s", exc)
+            reply = str(action.get("text", "")).strip() or "I am here, Dev."
 
-    await _send_esp_cmd(source, "FACE:HAPPY")
-    await asyncio.sleep(1.5)
-    await _send_esp_cmd(source, "FACE:IDLE")
+        CONVO_HISTORY.append({"role": "user", "content": text})
+        CONVO_HISTORY.append({"role": "assistant", "content": reply})
+        if len(CONVO_HISTORY) > 12:
+            del CONVO_HISTORY[: len(CONVO_HISTORY) - 12]
 
-    return web.json_response({"ok": True, "intent": intent, "model": model, "reply": reply})
+        request.app["last_model"] = model
+        request.app["last_event"] = reply
+        await _speak_on_esp(request.app, reply)
+        await _send_esp_cmd(source, "FACE:HAPPY")
+        await asyncio.sleep(1.5)
+        await _send_esp_cmd(source, "FACE:IDLE")
+        return web.json_response({"ok": True, "tool": tool, "model": model, "reply": reply})
+    finally:
+        request.app["busy"] = False
+
+
+async def presence_loop(app: web.Application) -> None:
+    """Detect when Dev appears in front of the camera and greet as Tara."""
+    source = app["source"]
+    loop = asyncio.get_running_loop()
+    was_present = False
+    last_greet = 0.0
+    while True:
+        try:
+            await asyncio.sleep(1.5)
+            if app.get("busy") or not source.latest_jpeg:
+                continue
+            present = await loop.run_in_executor(None, detect_person_in_frame, source.latest_jpeg)
+            now = time.monotonic()
+            if present and not was_present and (now - last_greet) > 60.0:
+                last_greet = now
+                app["busy"] = True
+                try:
+                    greeting = "Hi Dev, how can I help you? I am Tara."
+                    app["last_model"] = "Tara Presence (OpenCV)"
+                    app["last_event"] = greeting
+                    await _send_esp_cmd(source, "FACE:HAPPY")
+                    await _speak_on_esp(app, greeting)
+                    await _send_esp_cmd(source, "FACE:IDLE")
+                finally:
+                    app["busy"] = False
+            was_present = present
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.debug("Presence loop error: %s", exc)
 
 
 async def offer(request: web.Request) -> web.Response:
@@ -443,9 +504,16 @@ async def offer(request: web.Request) -> web.Response:
 
 async def on_startup(app: web.Application) -> None:
     app["source"].start()
+    app["presence_task"] = asyncio.create_task(presence_loop(app))
 
 
 async def on_shutdown(app: web.Application) -> None:
+    if app.get("presence_task"):
+        app["presence_task"].cancel()
+        try:
+            await app["presence_task"]
+        except asyncio.CancelledError:
+            pass
     await app["source"].stop()
     await asyncio.gather(*(pc.close() for pc in list(app["pcs"])))
     app["pcs"].clear()

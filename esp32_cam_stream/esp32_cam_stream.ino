@@ -58,7 +58,10 @@ enum FaceState {
   FACE_THINKING = 2,
   FACE_SCANNING = 3,
   FACE_SPEAKING = 4,
-  FACE_HAPPY = 5
+  FACE_HAPPY = 5,
+  FACE_SLEEPY = 6,
+  FACE_SLEEPING = 7,
+  FACE_RECORDING = 8
 };
 
 static SPIClass tftSPI(HSPI);
@@ -67,6 +70,7 @@ static GFXcanvas16* faceCanvas = nullptr;
 static bool tftReady = false;
 static volatile TftMode tftMode = TFT_FACE;
 static volatile FaceState faceState = FACE_IDLE;
+static volatile unsigned long lastActivityMs = 0;
 static uint8_t* tftJpgBuf = nullptr;
 static uint16_t* tftRgbBuf = nullptr;
 static size_t tftJpgLen = 0;
@@ -89,23 +93,48 @@ void drawCuteFace(uint32_t tick) {
   c.fillScreen(ST77XX_BLACK);
 
   FaceState st = faceState;
+  unsigned long idleElapsed = millis() - lastActivityMs;
+  if (st == FACE_IDLE) {
+    if (idleElapsed >= 60000UL) st = FACE_SLEEPING;
+    else if (idleElapsed >= 40000UL) st = FACE_SLEEPY;
+  }
+
   uint16_t eyeCol = ST77XX_CYAN;
   if (st == FACE_LISTENING) eyeCol = ST77XX_GREEN;
   else if (st == FACE_SCANNING) eyeCol = ST77XX_YELLOW;
-  else if (st == FACE_THINKING) eyeCol = 0x7D7C; // soft blue
+  else if (st == FACE_THINKING) eyeCol = 0x7D7C;
   else if (st == FACE_HAPPY) eyeCol = ST77XX_MAGENTA;
+  else if (st == FACE_SLEEPY || st == FACE_SLEEPING) eyeCol = 0x5AEB; // dim slate-blue
+  else if (st == FACE_RECORDING) eyeCol = ST77XX_WHITE;
 
   int lx = 34, rx = 98, ey = 32, ew = 28, eh = 34;
-  int lookX = 0;
+  int lookX = 0, lookY = 0;
   if (st == FACE_THINKING) {
     lookX = (int)(sinf(tick * 0.25f) * 8.0f);
+    lookY = -4;
+  } else if (st == FACE_IDLE) {
+    // Lively curiosity: glance left, right, up-left, center
+    uint32_t phase = (tick / 35) % 6;
+    if (phase == 1) { lookX = -6; lookY = -2; }
+    else if (phase == 2) { lookX = 6; lookY = 1; }
+    else if (phase == 4) { lookX = -4; lookY = 3; }
+    else if (phase == 5) { lookX = 5; lookY = -3; }
   }
 
-  // Blink periodically in IDLE/SPEAKING
-  bool blinking = (st == FACE_IDLE || st == FACE_SPEAKING) && ((tick % 65) > 61);
+  bool blinking = (st == FACE_IDLE || st == FACE_SPEAKING || st == FACE_RECORDING) && ((tick % 65) > 61);
 
-  if (st == FACE_HAPPY) {
-    // ^ ^ happy eyes
+  if (st == FACE_SLEEPING) {
+    // Closed peaceful sleeping eyes + floating Zzz
+    c.fillRoundRect(lx, ey + 18, ew, 4, 2, eyeCol);
+    c.fillRoundRect(rx, ey + 18, ew, 4, 2, eyeCol);
+    int zOff = (tick / 3) % 18;
+    c.setTextColor(eyeCol);
+    c.setTextSize(1);
+    c.setCursor(124, 26 - zOff);
+    c.print("z");
+    c.setCursor(134, 18 - ((zOff + 6) % 18));
+    c.print("Z");
+  } else if (st == FACE_HAPPY) {
     for (int t = 0; t < 4; t++) {
       c.drawLine(lx, ey + 18 + t, lx + ew / 2, ey + 4 + t, eyeCol);
       c.drawLine(lx + ew / 2, ey + 4 + t, lx + ew, ey + 18 + t, eyeCol);
@@ -113,20 +142,35 @@ void drawCuteFace(uint32_t tick) {
       c.drawLine(rx + ew / 2, ey + 4 + t, rx + ew, ey + 18 + t, eyeCol);
     }
   } else if (blinking) {
-    c.fillRoundRect(lx, ey + eh / 2 - 2, ew, 5, 2, eyeCol);
-    c.fillRoundRect(rx, ey + eh / 2 - 2, ew, 5, 2, eyeCol);
+    c.fillRoundRect(lx + lookX, ey + eh / 2 - 2, ew, 5, 2, eyeCol);
+    c.fillRoundRect(rx + lookX, ey + eh / 2 - 2, ew, 5, 2, eyeCol);
   } else {
-    int curH = (st == FACE_LISTENING) ? 38 : (st == FACE_SCANNING ? 24 : eh);
-    int curY = ey + (eh - curH) / 2;
-    c.fillRoundRect(lx + lookX, curY, ew, curH, 9, eyeCol);
-    c.fillRoundRect(rx + lookX, curY, ew, curH, 9, eyeCol);
-    // Cute eye glint
-    c.fillCircle(lx + lookX + 8, curY + 9, 3, ST77XX_WHITE);
-    c.fillCircle(rx + lookX + 8, curY + 9, 3, ST77XX_WHITE);
+    int curH = eh;
+    if (st == FACE_LISTENING) curH = 38;
+    else if (st == FACE_SCANNING) curH = 24;
+    else if (st == FACE_SLEEPY) curH = 14;
+    int curY = ey + (eh - curH) / 2 + lookY;
+    c.fillRoundRect(lx + lookX, curY, ew, curH, 8, eyeCol);
+    c.fillRoundRect(rx + lookX, curY, ew, curH, 8, eyeCol);
+    if (curH >= 20) {
+      c.fillCircle(lx + lookX + 8, curY + 8, 3, ST77XX_WHITE);
+      c.fillCircle(rx + lookX + 8, curY + 8, 3, ST77XX_WHITE);
+    }
+  }
+
+  // Recording indicator
+  if (st == FACE_RECORDING) {
+    if ((tick / 8) % 2 == 0) {
+      c.fillCircle(14, 14, 5, ST77XX_RED);
+    }
+    c.setTextColor(ST77XX_RED);
+    c.setTextSize(1);
+    c.setCursor(24, 11);
+    c.print("REC");
   }
 
   // Mouth / status indicator at bottom
-  int mx = 80, my = 95;
+  int mx = 80, my = 96;
   if (st == FACE_SPEAKING) {
     int openH = 6 + (int)(fabsf(sinf(tick * 0.6f)) * 16.0f);
     c.fillRoundRect(mx - 18, my - openH / 2, 36, openH, 6, eyeCol);
@@ -145,13 +189,18 @@ void drawCuteFace(uint32_t tick) {
     c.drawFastHLine(16, scanY, 128, ST77XX_YELLOW);
     c.drawFastHLine(16, scanY + 1, 128, ST77XX_YELLOW);
     c.fillRoundRect(mx - 20, my, 40, 4, 2, eyeCol);
+  } else if (st == FACE_SLEEPY) {
+    // Small sleepy yawn 'o'
+    int yawnR = 4 + (int)(fabsf(sinf(tick * 0.12f)) * 4.0f);
+    c.fillCircle(mx, my, yawnR, eyeCol);
+  } else if (st == FACE_SLEEPING) {
+    c.fillRoundRect(mx - 8, my, 16, 3, 1, eyeCol);
   } else if (st == FACE_HAPPY) {
     c.fillRoundRect(mx - 18, my - 4, 36, 12, 6, eyeCol);
     c.fillRect(mx - 18, my - 6, 36, 7, ST77XX_BLACK);
   } else {
-    // IDLE gentle smile
-    c.fillRoundRect(mx - 14, my, 28, 8, 4, eyeCol);
-    c.fillRect(mx - 14, my - 2, 28, 5, ST77XX_BLACK);
+    c.fillRoundRect(mx - 14 + (lookX / 2), my, 28, 8, 4, eyeCol);
+    c.fillRect(mx - 14 + (lookX / 2), my - 2, 28, 5, ST77XX_BLACK);
   }
 
   tft.startWrite();
@@ -416,6 +465,7 @@ void setTftMode(TftMode mode) {
 }
 
 void setFaceStateByName(const String& name) {
+  lastActivityMs = millis();
   String s = name;
   s.toUpperCase();
   if (s == "LISTENING") faceState = FACE_LISTENING;
@@ -423,6 +473,9 @@ void setFaceStateByName(const String& name) {
   else if (s == "SCANNING") faceState = FACE_SCANNING;
   else if (s == "SPEAKING") faceState = FACE_SPEAKING;
   else if (s == "HAPPY") faceState = FACE_HAPPY;
+  else if (s == "SLEEPY") faceState = FACE_SLEEPY;
+  else if (s == "SLEEPING") faceState = FACE_SLEEPING;
+  else if (s == "RECORDING") faceState = FACE_RECORDING;
   else faceState = FACE_IDLE;
 }
 
@@ -446,6 +499,7 @@ void initTFT() {
   tftMutex = xSemaphoreCreateMutex();
   tftReady = (faceCanvas != nullptr && tftJpgBuf != nullptr && tftRgbBuf != nullptr && tftMutex != nullptr);
   if (tftReady) {
+    lastActivityMs = millis();
     tftMode = TFT_FACE;
     faceState = FACE_IDLE;
     tft.enableDisplay(true);
@@ -653,6 +707,9 @@ void sendSerialFrame(camera_fb_t* fb) {
 }
 
 void handleSerialCommand(const String& cmd) {
+  if (cmd != "STREAM" && cmd != "STOP") {
+    lastActivityMs = millis();
+  }
   if (cmd == "STREAM") {
     serialStreamMode = true;
   } else if (cmd == "STOP") {

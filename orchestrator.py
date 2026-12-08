@@ -6,34 +6,55 @@ import logging
 import os
 import re
 import shutil
-import struct
 import subprocess
 import tempfile
 import time
-import urllib.request
+from datetime import datetime
 
 import aiohttp
 import av
+import cv2
+import numpy as np
 from PIL import Image
 
-log = logging.getLogger("esp32-orchestrator")
+log = logging.getLogger("tara-agent")
 
-VISION_KEYWORDS = {
-    "hand", "hold", "holding", "see", "look", "camera", "object",
-    "detect", "identify", "color", "read", "count", "front", "this",
-    "show", "wearing", "desk", "table",
-}
+CAPTURES_DIR = os.path.join(os.path.dirname(__file__), "captures")
+os.makedirs(CAPTURES_DIR, exist_ok=True)
+
+CONVO_HISTORY: list[dict[str, str]] = []
+
+TARA_SYSTEM = (
+    "You are Tara, a lively, helpful AI assistant running on Dev's Raspberry Pi and ESP32-S3 robot. "
+    "You are talking directly to Dev. Be natural, warm, and concise (1-2 short spoken sentences). "
+    "Never use generic robotic boilerplate like 'ask me or chat with me'. "
+    "You have tools. If the user asks you to do something that needs a tool, respond ONLY with a JSON object:\n"
+    '- Capture 30s video: {"tool":"capture_moment","seconds":30}\n'
+    '- Look at camera / see what is in hand: {"tool":"see_camera","question":"<question>"}\n'
+    '- Play sound (chime|beep|siren|scale): {"tool":"play_sound","preset":"chime"}\n'
+    '- Change TFT screen (face|cam|off): {"tool":"set_tft","mode":"face"}\n'
+    '- Normal conversation: {"tool":"reply","text":"<your spoken reply>"}\n'
+    "Always output valid JSON."
+)
+
+_FACE_CASCADE = cv2.CascadeClassifier(
+    cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+)
 
 
-def route_intent(text: str) -> str:
-    """Route user text to 'device', 'vision', or 'slm'."""
-    low = text.lower()
-    words = set(re.findall(r"[a-z0-9]+", low))
-    if any(k in low for k in ("play chime", "play beep", "play siren", "turn off screen", "tft off", "tft cam")):
-        return "device"
-    if words & VISION_KEYWORDS or "what is in" in low or "what's in" in low:
-        return "vision"
-    return "slm"
+def detect_person_in_frame(jpeg_bytes: bytes) -> bool:
+    """Fast face/presence check (~10-15ms) using OpenCV Haar cascade."""
+    if not jpeg_bytes:
+        return False
+    arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
+    img = cv2.imdecode(arr, cv2.IMREAD_GRAYSCALE)
+    if img is None:
+        return False
+    small = cv2.resize(img, (320, 240))
+    faces = _FACE_CASCADE.detectMultiScale(
+        small, scaleFactor=1.15, minNeighbors=5, minSize=(45, 45)
+    )
+    return len(faces) > 0
 
 
 async def _ollama_tags(base_url: str = "http://127.0.0.1:11434") -> list[str]:
@@ -48,8 +69,13 @@ async def _ollama_tags(base_url: str = "http://127.0.0.1:11434") -> list[str]:
     return []
 
 
-async def run_slm(prompt: str) -> tuple[str, str]:
-    """Run local SLM via Ollama; returns (reply_text, model_label)."""
+async def plan_with_tara_slm(user_text: str) -> tuple[dict, str]:
+    """Ask the local SLM to either call a tool or reply naturally as Tara."""
+    low = user_text.lower()
+    # Fast path for explicit capture-a-moment command
+    if "capture" in low or "record" in low:
+        return {"tool": "capture_moment", "seconds": 30}, "Tara Agent (capture)"
+
     base_url = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
     models = await _ollama_tags(base_url)
     preferred = os.environ.get("SLM_MODEL", "")
@@ -63,33 +89,49 @@ async def run_slm(prompt: str) -> tuple[str, str]:
         model = models[0]
 
     if model:
+        messages = [{"role": "system", "content": TARA_SYSTEM}]
+        messages.extend(CONVO_HISTORY[-6:])
+        messages.append({"role": "user", "content": user_text})
         try:
-            payload = {
-                "model": model,
-                "prompt": f"You are a friendly, concise AI lab robot. Reply in 1-2 short spoken sentences.\nUser: {prompt}\nAssistant:",
-                "stream": False,
-            }
+            payload = {"model": model, "messages": messages, "stream": False}
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as s:
-                async with s.post(f"{base_url}/api/generate", json=payload) as r:
+                async with s.post(f"{base_url}/api/chat", json=payload) as r:
                     if r.status == 200:
                         data = await r.json()
-                        txt = data.get("response", "").strip()
-                        if txt:
-                            return txt, f"SLM ({model})"
+                        raw = data.get("message", {}).get("content", "").strip()
+                        parsed = _extract_json(raw)
+                        if parsed and "tool" in parsed:
+                            return parsed, f"Tara SLM ({model})"
+                        if raw:
+                            return {"tool": "reply", "text": raw}, f"Tara SLM ({model})"
         except Exception as exc:
             log.warning("Ollama SLM error: %s", exc)
 
-    # Lightweight built-in fallback when Ollama isn't running yet
-    low = prompt.lower()
-    if "hello" in low or "hi" in low or "hey" in low:
-        return "Hello! I am your AI lab companion. Ask me what is in your hand or chat with me!", "SLM (fallback)"
-    if "name" in low:
-        return "I am the Raspberry Pi and ESP32 S3 AI Lab Assistant.", "SLM (fallback)"
-    return f"I heard you say: {prompt}. Start Ollama with a small model like Qwen 2.5 1.5B for full offline chat.", "SLM (fallback)"
+    # Fallback router if Ollama is offline
+    vision_words = {"hand", "hold", "holding", "see", "look", "camera", "object", "front", "this"}
+    if set(re.findall(r"[a-z0-9]+", low)) & vision_words:
+        return {"tool": "see_camera", "question": user_text}, "Tara Fallback"
+    return {
+        "tool": "reply",
+        "text": f"Hey Dev, I heard you say {user_text}. Start Ollama on the Pi so I can think even deeper!",
+    }, "Tara Fallback"
+
+
+def _extract_json(raw: str) -> dict | None:
+    try:
+        return json.loads(raw)
+    except Exception:
+        m = re.search(r"\{.*\}", raw, re.DOTALL)
+        if m:
+            try:
+                return json.loads(m.group(0))
+            except Exception:
+                return None
+    return None
 
 
 async def run_vision(jpeg_bytes: bytes, prompt: str) -> tuple[str, str]:
-    """Run Vision model (Ollama VLM or lightweight color/scene fallback)."""
+    """Run Vision model (Ollama VLM or OpenCV/PIL scene check)."""
     base_url = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
     models = await _ollama_tags(base_url)
     vlm = os.environ.get("VLM_MODEL", "")
@@ -101,7 +143,7 @@ async def run_vision(jpeg_bytes: bytes, prompt: str) -> tuple[str, str]:
             b64 = base64.b64encode(jpeg_bytes).decode("ascii")
             payload = {
                 "model": vlm,
-                "prompt": f"Answer concisely in 1-2 sentences based on the camera image: {prompt}",
+                "prompt": f"You are Tara talking to Dev. Answer in 1-2 short spoken sentences: {prompt}",
                 "images": [b64],
                 "stream": False,
             }
@@ -111,25 +153,69 @@ async def run_vision(jpeg_bytes: bytes, prompt: str) -> tuple[str, str]:
                         data = await r.json()
                         txt = data.get("response", "").strip()
                         if txt:
-                            return txt, f"Vision ({vlm})"
+                            return txt, f"Tara Vision ({vlm})"
         except Exception as exc:
             log.warning("Ollama VLM error: %s", exc)
 
-    # Lightweight PIL fallback (zero extra deps)
+    person = detect_person_in_frame(jpeg_bytes)
     img = Image.open(io.BytesIO(jpeg_bytes)).convert("RGB")
     w, h = img.size
-    small = img.resize((32, 32))
-    pixels = list(small.getdata())
-    r_avg = sum(p[0] for p in pixels) // len(pixels)
-    g_avg = sum(p[1] for p in pixels) // len(pixels)
-    b_avg = sum(p[2] for p in pixels) // len(pixels)
-    brightness = (r_avg + g_avg + b_avg) // 3
-    tone = "bright" if brightness > 150 else ("dark" if brightness < 70 else "well-lit")
-    dom = "warm" if r_avg > b_avg + 20 else ("cool" if b_avg > r_avg + 20 else "neutral")
+    if person:
+        return (
+            f"I can see you right in front of me, Dev! For detailed object detection, pull moondream in Ollama.",
+            "Tara Vision (OpenCV)",
+        )
     return (
-        f"I captured a {w} by {h} {tone}, {dom}-toned frame from your ESP32 camera. "
-        "Pull moondream in Ollama for object recognition!",
-        "Vision (preview)",
+        f"I checked the {w} by {h} camera view, Dev, and I don't see a face clearly. Pull moondream in Ollama for object recognition.",
+        "Tara Vision (OpenCV)",
+    )
+
+
+async def capture_moment_video(source, seconds: int = 30) -> tuple[str, int, str]:
+    """Record live ESP32 frames into an MP4 file for `seconds` seconds."""
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    filename = f"moment_{ts}.mp4"
+    out_path = os.path.join(CAPTURES_DIR, filename)
+
+    first_jpeg = source.latest_jpeg
+    if not first_jpeg:
+        return "", 0, "No camera frames available to record."
+
+    first_img = Image.open(io.BytesIO(first_jpeg)).convert("RGB")
+    w, h = first_img.size
+
+    container = av.open(out_path, mode="w")
+    stream = container.add_stream("mpeg4", rate=15)
+    stream.width = w
+    stream.height = h
+    stream.pix_fmt = "yuv420p"
+
+    frames_written = 0
+    t_end = time.monotonic() + seconds
+    last_seq = -1
+
+    try:
+        while time.monotonic() < t_end:
+            jpeg = source.latest_jpeg
+            seq = source.frame_seq
+            if jpeg and seq != last_seq:
+                last_seq = seq
+                img = Image.open(io.BytesIO(jpeg)).convert("RGB")
+                if img.size != (w, h):
+                    img = img.resize((w, h))
+                vf = av.VideoFrame.from_image(img)
+                for pkt in stream.encode(vf):
+                    container.mux(pkt)
+                frames_written += 1
+            await asyncio.sleep(0.05)
+
+        for pkt in stream.encode():
+            container.mux(pkt)
+    finally:
+        container.close()
+
+    return filename, frames_written, (
+        f"Captured a {seconds}-second moment with {frames_written} frames, Dev! Saved as {filename}."
     )
 
 

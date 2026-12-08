@@ -45,6 +45,7 @@
         <span id="ice" class="mut">ICE: new</span>
       </div>
       <div class="row">
+        <button onclick="askAI('Tara capture a moment')">Capture 30s</button>
         <button id="snap">Snapshot</button>
         <button id="reconnect" class="pri">Reconnect</button>
       </div>
@@ -52,11 +53,11 @@
 
     <div class="card panel" style="gap:8px;">
       <div class="row">
-        <input id="askInput" type="text" placeholder="Ask anything or 'What is in my hand?'..." />
+        <input id="askInput" type="text" placeholder="Talk to Tara (e.g. 'What is in my hand?' or 'Tara capture')..." />
         <button id="voiceBtn" onclick="startVoice()">Voice</button>
-        <button class="pri" onclick="askAI()">Ask AI</button>
+        <button class="pri" onclick="askAI()">Ask Tara</button>
       </div>
-      <div id="aiReply" class="reply mut">Ready. Vision queries route to Vision; chat routes to local SLM.</div>
+      <div id="aiReply" class="reply mut">Tara is ready.</div>
     </div>
 
     <div class="grid">
@@ -81,7 +82,7 @@
         </div>
 
         <div>
-          <div class="lbl">Robot Face Expression</div>
+          <div class="lbl">Tara Face Animation</div>
           <div class="btns3">
             <button onclick="sendCmd('FACE:IDLE')">Idle</button>
             <button onclick="sendCmd('FACE:LISTENING')">Listen</button>
@@ -89,6 +90,9 @@
             <button onclick="sendCmd('FACE:SCANNING')">Scan</button>
             <button onclick="sendCmd('FACE:SPEAKING')">Speak</button>
             <button onclick="sendCmd('FACE:HAPPY')">Happy</button>
+            <button onclick="sendCmd('FACE:SLEEPY')">Sleepy</button>
+            <button onclick="sendCmd('FACE:SLEEPING')">Sleep</button>
+            <button onclick="sendCmd('FACE:RECORDING')">Rec</button>
           </div>
         </div>
 
@@ -247,6 +251,12 @@
         $("ram").textContent = d.mem_total_mb ? `${d.mem_used_mb}/${d.mem_total_mb} MB` : "N/A";
         $("fseq").textContent = d.frame_seq;
         $("src").textContent = d.stream_url || "";
+        if (d.last_event && !$("askInput").matches(":focus")) {
+          $("aiReply").textContent = d.last_event;
+        }
+        if (d.last_model) {
+          $("modelBadge").textContent = d.last_model;
+        }
       } catch {}
     }
 
