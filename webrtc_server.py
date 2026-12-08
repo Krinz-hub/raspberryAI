@@ -106,6 +106,7 @@ class WebSocketSource:
         self._loop = loop
         self._mic_event = asyncio.Event()
         self._mic_pcm: bytes = b""
+        self._send_lock = asyncio.Lock()
 
     def start(self) -> None:
         self._loop = asyncio.get_running_loop()
@@ -115,24 +116,30 @@ class WebSocketSource:
             await self.ws.close()
 
     async def send_command_async(self, cmd: str) -> bool:
-        if self.ws and not self.ws.closed:
-            try:
-                await self.ws.send_str(cmd.strip())
-                return True
-            except Exception:
-                return False
+        for _ in range(15):
+            ws = self.ws
+            if ws and not ws.closed:
+                try:
+                    async with self._send_lock:
+                        await ws.send_str(cmd.strip())
+                    return True
+                except Exception:
+                    return False
+            await asyncio.sleep(0.1)
         return False
 
     async def play_pcm_async(self, pcm: bytes) -> bool:
-        if not pcm or not self.ws or self.ws.closed:
+        ws = self.ws
+        if not pcm or not ws or ws.closed:
             return False
         try:
-            for i in range(0, len(pcm), 2048):
-                chunk = pcm[i : i + 2048]
-                if len(chunk) & 1:
-                    chunk = chunk[:-1]
-                if chunk:
-                    await self.ws.send_bytes(b"\x55\xaa" + chunk)
+            async with self._send_lock:
+                for i in range(0, len(pcm), 2048):
+                    chunk = pcm[i : i + 2048]
+                    if len(chunk) & 1:
+                        chunk = chunk[:-1]
+                    if chunk:
+                        await ws.send_bytes(b"\x55\xaa" + chunk)
             return True
         except Exception:
             return False
@@ -486,6 +493,11 @@ async def api_stats(request: web.Request) -> web.Response:
     data["frame_seq"] = source.frame_seq
     data["stream_url"] = source.url
     data["has_frame"] = source.latest_jpeg is not None
+    data["esp_connected"] = (
+        bool(source.ws and not source.ws.closed)
+        if isinstance(source, WebSocketSource)
+        else True
+    )
     data["last_event"] = st.get("last_event", "")
     data["last_model"] = st.get("last_model", "Jelly: Idle")
     data["wake_enabled"] = st.get("wake_enabled", False)
@@ -550,7 +562,9 @@ async def api_cmd(request: web.Request) -> web.Response:
     if cmd not in allowed:
         return web.json_response({"ok": False, "error": "invalid cmd"}, status=400)
     ok = await _send_esp_cmd(request.app["source"], cmd)
-    return web.json_response({"ok": ok, "cmd": cmd})
+    if not ok:
+        return web.json_response({"ok": False, "cmd": cmd, "error": "ESP32 offline / reconnecting"}, status=503)
+    return web.json_response({"ok": True, "cmd": cmd})
 
 
 async def _record_esp_mic(source, sec: int = 2) -> bytes:

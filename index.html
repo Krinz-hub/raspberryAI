@@ -394,7 +394,7 @@
   <script>
     const $ = (id) => document.getElementById(id);
     let pc = null, statsTimer = null, wakeActive = false;
-    let flipH = false, flipV = false, forceMjpeg = false, lastSeqSeen = -1;
+    let flipH = false, flipV = false, forceMjpeg = location.hostname.endsWith(".ts.net"), lastSeqSeen = -1;
 
     function addLog(msg, kind = "") {
       const box = $("logBox");
@@ -701,10 +701,16 @@
           $("wakeBtn").textContent = wakeActive ? "🎙️ Wake: Jelly ON" : "🎙️ Wake: OFF";
           $("wakeBtn").className = wakeActive ? "on" : "";
         }
+        if (d.esp_connected === false) {
+          setStatus("ESP32 Offline", "err");
+        } else if (forceMjpeg) {
+          setStatus("Live (MJPEG)", "ok");
+        }
         lastSeqSeen = d.frame_seq;
       } catch {}
     }
 
+    if (forceMjpeg) $("modeBtn").textContent = "Stream: MJPEG";
     $("reconnect").onclick = () => startWebRTC().catch(() => useMjpeg("Live (MJPEG)"));
     startWebRTC().catch(() => useMjpeg("Live (MJPEG)"));
     pollPiStats();

@@ -404,6 +404,7 @@ static String funnelHost =
     ""; // Set via Serial "FUNNEL <host>" or /funnel?host=...
 static String funnelToken = "jelly-lab-2026";
 static bool wsConnected = false;
+static unsigned long lastWsFrameMs = 0;
 static bool serialStreamMode = false;
 static uint8_t jpgScaleForTft = 4;
 
@@ -805,6 +806,8 @@ void setup() {
   delay(500);
   Serial.println("\nBooting ESP32-S3 AI Lab Node...");
 
+  initTFT();
+  faceState = FACE_THINKING;
   connectWiFi();
 
   Serial.printf("PSRAM found=%d size=%u\n", psramFound(),
@@ -830,8 +833,8 @@ void setup() {
     Serial.println("FATAL: Camera init failed on all pinouts");
   }
 
-  initTFT();
   initAudio();
+  faceState = FACE_IDLE;
 
   server.on("/", []() {
     server.send(200, "text/html",
@@ -1157,7 +1160,8 @@ void loop() {
 
   bool needHttp = streamClient && streamClient.connected();
   bool needTftCam = (tftReady && tftMode == TFT_CAM);
-  if (needHttp || serialStreamMode || needTftCam || wsConnected) {
+  bool needWsFrame = wsConnected && (millis() - lastWsFrameMs >= 125);
+  if (needHttp || serialStreamMode || needTftCam || needWsFrame) {
     camera_fb_t *fb = esp_camera_fb_get();
     if (fb) {
       if (needHttp) {
@@ -1166,8 +1170,11 @@ void loop() {
       if (serialStreamMode) {
         sendSerialFrame(fb);
       }
-      if (wsConnected) {
+      if (needWsFrame && fb->len <= 65536) {
+        lastWsFrameMs = millis();
+        webSocket.loop();
         webSocket.sendBIN(fb->buf, fb->len);
+        webSocket.loop();
       }
       if (needTftCam && !tftHasNewFrame && fb->len <= 65536) {
         if (xSemaphoreTake(tftMutex, 0) == pdTRUE) {
