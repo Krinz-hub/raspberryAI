@@ -5,6 +5,8 @@ cd "$(dirname "$0")"
 REPO_DIR="$(pwd)"
 PORT="${PORT:-8080}"
 HOST="${HOST:-0.0.0.0}"
+ESP_WS_TOKEN="${ESP_WS_TOKEN:-jelly-lab-2026}"
+WAKE_WORD="${WAKE_WORD:-0}"
 OS_NAME="$(uname -s)"
 
 echo "==> [1/4] Checking system dependencies ($OS_NAME)..."
@@ -32,39 +34,47 @@ else
   .venv/bin/pip install -r requirements.txt -q
 fi
 
-echo "==> [3/4] Setting up Tailscale & Tailscale Funnel (port $PORT)..."
+echo "==> [3/4] Installing & configuring Tailscale + Tailscale Funnel (port $PORT)..."
 if ! command -v tailscale >/dev/null 2>&1; then
   if [ "$OS_NAME" = "Linux" ]; then
-    echo "Installing Tailscale..."
     curl -fsSL https://tailscale.com/install.sh | sh
   else
-    echo "Tailscale CLI not found. Install Tailscale from https://tailscale.com/download"
+    echo "Tailscale CLI not found. Install from https://tailscale.com/download"
   fi
 fi
 
+TS_DNS=""
 if command -v tailscale >/dev/null 2>&1; then
-  if tailscale status >/dev/null 2>&1; then
-    echo "Tailscale is connected. Enabling Funnel on port $PORT..."
-    if [ "$OS_NAME" = "Linux" ]; then
-      sudo tailscale funnel --bg "$PORT" || echo "Note: Enable Funnel in your Tailscale admin ACLs if prompted."
-      sudo tailscale funnel status || true
+  if [ "$OS_NAME" = "Linux" ] && command -v systemctl >/dev/null 2>&1; then
+    sudo systemctl enable --now tailscaled || true
+  fi
+
+  if ! tailscale status >/dev/null 2>&1; then
+    echo "Logging into Tailscale..."
+    if [ -n "${TAILSCALE_AUTHKEY:-}" ]; then
+      sudo tailscale up --authkey="$TAILSCALE_AUTHKEY"
     else
-      tailscale funnel --bg "$PORT" || echo "Note: Enable Funnel in Tailscale if prompted."
+      sudo tailscale up
     fi
-  else
-    echo "Tailscale is installed but not logged in yet. Run:"
-    echo "  sudo tailscale up"
-    echo "  sudo tailscale funnel --bg $PORT"
+  fi
+
+  if tailscale status >/dev/null 2>&1; then
+    if [ "$OS_NAME" = "Linux" ]; then
+      sudo tailscale funnel --bg "$PORT" || echo "Note: Enable Funnel in Tailscale Admin -> DNS / ACLs if prompted."
+    else
+      tailscale funnel --bg "$PORT" || true
+    fi
+    TS_DNS="$(.venv/bin/python -c 'import json,subprocess; d=json.loads(subprocess.check_output(["tailscale","status","--json"])); print(d.get("Self",{}).get("DNSName","").rstrip("."))' 2>/dev/null || true)"
   fi
 fi
 
-echo "==> [4/4] Configuring & starting Tara AI Lab service..."
+echo "==> [4/4] Configuring & starting Jelly AI Lab service..."
 if [ "$OS_NAME" = "Linux" ] && command -v systemctl >/dev/null 2>&1 && [ "${NO_SERVICE:-0}" != "1" ]; then
   SERVICE_FILE="/etc/systemd/system/tara-ai-lab.service"
   USER_NAME="$(id -un)"
   sudo tee "$SERVICE_FILE" >/dev/null <<EOF
 [Unit]
-Description=Tara AI Lab (ESP32-S3 + WebRTC + SLM Agent)
+Description=Jelly AI Lab (ESP32-S3 + WebRTC + Tailscale Funnel WSS)
 After=network-online.target tailscaled.service
 Wants=network-online.target
 
@@ -74,6 +84,8 @@ User=$USER_NAME
 WorkingDirectory=$REPO_DIR
 Environment=HOST=$HOST
 Environment=PORT=$PORT
+Environment=ESP_WS_TOKEN=$ESP_WS_TOKEN
+Environment=WAKE_WORD=$WAKE_WORD
 ExecStart=$REPO_DIR/start.sh
 Restart=always
 RestartSec=3
@@ -84,7 +96,16 @@ EOF
   sudo systemctl daemon-reload
   sudo systemctl enable tara-ai-lab.service
   sudo systemctl restart tara-ai-lab.service
-  echo "Service tara-ai-lab.service restarted! Check logs: journalctl -u tara-ai-lab -f"
-else
-  echo "Setup complete! Start anytime with: ./start.sh"
+  echo "Service tara-ai-lab.service is running! Logs: journalctl -u tara-ai-lab -f"
 fi
+
+echo ""
+echo "==================== JELLY READY ===================="
+if [ -n "$TS_DNS" ]; then
+  echo "Dashboard (HTTPS): https://$TS_DNS"
+  echo "ESP32 Funnel Host: $TS_DNS"
+  echo "Set on ESP32 once: http://<esp-ip>/funnel?host=$TS_DNS"
+else
+  echo "Local Dashboard:   http://127.0.0.1:$PORT"
+fi
+echo "====================================================="
