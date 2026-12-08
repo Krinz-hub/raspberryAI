@@ -572,7 +572,6 @@
       <div class="row">
         <button id="wakeBtn" onclick="toggleWake()">🎙️ Wake: OFF</button>
         <button class="pri" onclick="capturePhoto()">📸 Snap Photo</button>
-        <button onclick="askAI('Jelly capture a moment')">🎬 30s Clip</button>
         <button id="reconnect">↻ Reconnect</button>
       </div>
     </div>
@@ -715,7 +714,7 @@
     <div class="card panel">
       <div class="row" style="justify-content:space-between;">
         <div>
-          <div class="lbl" style="margin:0;">Captured Photos &amp; Videos</div>
+          <div class="lbl" style="margin:0;">Captured Photos</div>
           <div class="mut" style="font-size:11px;">Click any item to preview, download, or delete</div>
         </div>
         <button class="sm" onclick="loadCaptures()">↻ Refresh Gallery</button>
@@ -932,7 +931,7 @@
         g.innerHTML = "";
         const files = d.files || [];
         if (!files.length) {
-          g.innerHTML = '<div class="mut" style="font-size:12px;">No captures yet. Click "Snap Photo" or "30s Clip" above!</div>';
+          g.innerHTML = '<div class="mut" style="font-size:12px;">No captures yet. Click "Snap Photo" above!</div>';
           return;
         }
         files.forEach((f) => {

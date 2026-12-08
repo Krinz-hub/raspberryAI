@@ -30,7 +30,6 @@ JELLY_SYSTEM = (
     "Never use generic robotic boilerplate like 'ask me or chat with me'. "
     "You have tools. If the user asks you to do something that needs a tool, respond ONLY with a JSON object:\n"
     '- Capture photo / image: {"tool":"capture_photo"}\n'
-    '- Capture 30s video: {"tool":"capture_moment","seconds":30}\n'
     '- Look at camera / see what is in hand: {"tool":"see_camera","question":"<question>"}\n'
     '- Play sound (chime|beep|siren|scale): {"tool":"play_sound","preset":"chime"}\n'
     '- Change TFT screen (face|cam|off): {"tool":"set_tft","mode":"face"}\n'
@@ -83,10 +82,8 @@ async def plan_with_tara_slm(user_text: str) -> tuple[dict, str]:
     words = set(re.findall(r"[a-z0-9]+", low))
 
     # Instant Voice & Text Command Routing (English + Hinglish)
-    if any(w in words for w in ("photo", "image", "picture", "pic", "snap", "selfie", "click")):
+    if any(w in words for w in ("photo", "image", "picture", "pic", "snap", "selfie", "click", "capture")):
         return {"tool": "capture_photo"}, "Jelly Voice (Photo)"
-    if "capture" in low or "record" in low or "video" in words:
-        return {"tool": "capture_moment", "seconds": 30}, "Jelly Voice (Video)"
     if any(s in words for s in ("blink", "blush", "angry", "happy", "sleepy", "sleeping", "random", "idle", "smile")):
         if "smile" in words:
             return {"tool": "set_face", "state": "happy"}, "Jelly Voice (Face)"

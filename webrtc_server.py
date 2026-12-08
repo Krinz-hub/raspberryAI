@@ -613,7 +613,7 @@ async def process_jelly_query(app: web.Application, text: str) -> dict:
             await _send_esp_cmd(source, "BEEP")
             await _send_esp_cmd(source, "FACE:LISTENING")
             reply = "Yes Dev? I am awake and listening."
-        elif tool == "capture_photo":
+        elif tool in ("capture_photo", "capture_moment"):
             jpeg = source.latest_jpeg
             if jpeg:
                 await _send_esp_cmd(source, "BEEP")
@@ -625,12 +625,6 @@ async def process_jelly_query(app: web.Application, text: str) -> dict:
                 reply = f"Photo captured and saved as {fname}, Dev!"
             else:
                 reply = "No camera frame available right now, Dev."
-        elif tool == "capture_moment":
-            secs = max(5, min(60, int(action.get("seconds", 30))))
-            await _send_esp_cmd(source, "FACE:RECORDING")
-            st["last_model"] = "Jelly Agent (Recording 30s)"
-            st["last_event"] = f"Recording {secs}s moment..."
-            _, _, reply = await capture_moment_video(source, seconds=secs)
         elif tool == "see_camera":
             await _send_esp_cmd(source, "FACE:SCANNING")
             q = str(action.get("question", text))
