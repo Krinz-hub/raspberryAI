@@ -233,7 +233,8 @@ void tftTask(void* param) {
           if (TJpgDec.drawJpg(0, 0, localBuf, len) == JDR_OK) {
             tft.startWrite();
             tft.setAddrWindow(0, 4, TFT_IMG_W, TFT_IMG_H);
-            tft.writePixels(tftRgbBuf, TFT_IMG_W * TFT_IMG_H);
+            tftSPI.setFrequency(60000000);
+            tftSPI.writeBytes((const uint8_t*)tftRgbBuf, TFT_IMG_W * TFT_IMG_H * 2);
             tft.endWrite();
           }
           vTaskDelay(1);
@@ -242,7 +243,7 @@ void tftTask(void* param) {
       }
       xSemaphoreGive(tftMutex);
     }
-    vTaskDelay(pdMS_TO_TICKS(10));
+    vTaskDelay(1);
   }
 }
 
@@ -289,7 +290,7 @@ bool initCameraWithPins(const CamPins& p, framesize_t size, int fbCount, camera_
   config.xclk_freq_hz = 20000000;
   config.pixel_format = PIXFORMAT_JPEG;
   config.frame_size = (loc == CAMERA_FB_IN_PSRAM) ? FRAMESIZE_UXGA : size;
-  config.jpeg_quality = 15;
+  config.jpeg_quality = 10;
   config.fb_count = fbCount;
   config.fb_location = loc;
   config.grab_mode = fbCount > 1 ? CAMERA_GRAB_LATEST : CAMERA_GRAB_WHEN_EMPTY;
@@ -483,11 +484,11 @@ void initTFT() {
   tftSPI.begin(TFT_SCK, -1, TFT_MOSI, TFT_CS);
   tft.initR(INITR_BLACKTAB);
   tft.setRotation(1); // 160x128 landscape
-  tft.setSPISpeed(40000000);
+  tft.setSPISpeed(60000000);
   tft.fillScreen(ST77XX_BLACK);
 
   TJpgDec.setJpgScale(jpgScaleForTft);
-  TJpgDec.setSwapBytes(false);
+  TJpgDec.setSwapBytes(true); // big-endian RGB565 for direct 60MHz SPI DMA writeBytes
   TJpgDec.setCallback(tftOutput);
 
   faceCanvas = new GFXcanvas16(TFT_W, TFT_H);
