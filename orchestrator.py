@@ -339,14 +339,21 @@ def speak_local_pi(text: str) -> bool:
         return False
 
     wav_path = os.path.join(tempfile.gettempdir(), f"jelly_pi_{os.getpid()}_{int(time.time()*1000)}.wav")
+    env = os.environ.copy()
+    uid = os.getuid() if hasattr(os, "getuid") else 1000
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    env.setdefault("PULSE_SERVER", f"unix:/run/user/{uid}/pulse/native")
+    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")
     try:
         subprocess.run([espeak_bin, "-s", "160", "-w", wav_path, text], check=True, timeout=15)
         for player in ("paplay", "pw-play", "aplay"):
             pbin = shutil.which(player)
             if pbin:
-                subprocess.run([pbin, wav_path], check=True, timeout=30)
-                return True
-        subprocess.run([espeak_bin, "-s", "160", text], check=True, timeout=30)
+                res = subprocess.run([pbin, wav_path], env=env, capture_output=True, text=True, timeout=30)
+                if res.returncode == 0:
+                    return True
+                log.warning("%s failed (%s): %s", player, res.returncode, res.stderr.strip())
+        subprocess.run([espeak_bin, "-s", "160", text], env=env, check=True, timeout=30)
         return True
     except Exception as exc:
         log.warning("local Pi TTS playback failed: %s", exc)

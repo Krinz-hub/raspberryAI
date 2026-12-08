@@ -98,6 +98,7 @@ echo "==> [4/4] Configuring & starting Jelly AI Lab service..."
 if [ "$OS_NAME" = "Linux" ] && command -v systemctl >/dev/null 2>&1 && [ "${NO_SERVICE:-0}" != "1" ]; then
   SERVICE_FILE="/etc/systemd/system/tara-ai-lab.service"
   USER_NAME="$(id -un)"
+  USER_UID="$(id -u)"
   sudo tee "$SERVICE_FILE" >/dev/null <<EOF
 [Unit]
 Description=Jelly AI Lab (ESP32-S3 + WebRTC + Tailscale Funnel WSS)
@@ -108,6 +109,9 @@ Wants=network-online.target
 Type=simple
 User=$USER_NAME
 WorkingDirectory=$REPO_DIR
+Environment=XDG_RUNTIME_DIR=/run/user/$USER_UID
+Environment=PULSE_SERVER=unix:/run/user/$USER_UID/pulse/native
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$USER_UID/bus
 Environment=HOST=$HOST
 Environment=PORT=$PORT
 Environment=ESP_WS_TOKEN=$ESP_WS_TOKEN
