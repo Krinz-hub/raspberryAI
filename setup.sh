@@ -7,8 +7,7 @@ PORT="${PORT:-8080}"
 HOST="${HOST:-0.0.0.0}"
 ESP_WS_TOKEN="${ESP_WS_TOKEN:-jelly-lab-2026}"
 WAKE_WORD="${WAKE_WORD:-0}"
-INSTALL_LLM="${INSTALL_LLM:-1}"
-SLM_MODEL="${SLM_MODEL:-qwen2.5:1.5b}"
+OLLAMA_MODEL="${OLLAMA_MODEL:-qwen2.5:0.5b}"
 OS_NAME="$(uname -s)"
 
 echo "==> [1/4] Checking system dependencies ($OS_NAME)..."
@@ -70,14 +69,21 @@ if command -v tailscale >/dev/null 2>&1; then
   fi
 fi
 
-echo "==> [3.5/4] Setting up local LLM (Ollama + $SLM_MODEL)..."
-if [ "$INSTALL_LLM" = "1" ] && [ "$OS_NAME" = "Linux" ]; then
-  if ! command -v ollama >/dev/null 2>&1; then
-    curl -fsSL https://ollama.com/install.sh | sh || echo "Ollama install skipped/failed; you can still use LLM_API_KEY."
+echo "==> [3.5/4] Installing & configuring Local LLM (Ollama: $OLLAMA_MODEL, 100% local)..."
+if ! command -v ollama >/dev/null 2>&1; then
+  if [ "$OS_NAME" = "Linux" ]; then
+    curl -fsSL https://ollama.com/install.sh | sh || echo "Warning: Ollama install failed; continuing without local LLM."
+  else
+    echo "Ollama CLI not found. Install from https://ollama.com/download"
   fi
-  if command -v ollama >/dev/null 2>&1; then
+fi
+if command -v ollama >/dev/null 2>&1; then
+  if [ "$OS_NAME" = "Linux" ] && command -v systemctl >/dev/null 2>&1; then
     sudo systemctl enable --now ollama || true
-    ollama pull "$SLM_MODEL" || true
+  fi
+  if ! ollama list 2>/dev/null | grep -q "^${OLLAMA_MODEL}"; then
+    echo "Pulling local model $OLLAMA_MODEL..."
+    ollama pull "$OLLAMA_MODEL" || echo "Warning: could not pull $OLLAMA_MODEL right now."
   fi
 fi
 
@@ -100,7 +106,7 @@ Environment=PORT=$PORT
 Environment=ESP_WS_TOKEN=$ESP_WS_TOKEN
 Environment=WAKE_WORD=$WAKE_WORD
 Environment=USE_OLLAMA=1
-Environment=SLM_MODEL=$SLM_MODEL
+Environment=SLM_MODEL=$OLLAMA_MODEL
 ExecStart=$REPO_DIR/start.sh
 Restart=always
 RestartSec=3
