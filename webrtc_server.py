@@ -690,7 +690,30 @@ async def api_captures(request: web.Request) -> web.Response:
             if name.endswith((".jpg", ".mp4")):
                 p = os.path.join(CAPTURES_DIR, name)
                 files.append({"name": name, "url": f"/captures/{name}", "size": os.path.getsize(p)})
-    return web.json_response({"files": files[:20]})
+    return web.json_response({"files": files[:30]})
+
+
+async def api_delete_capture(request: web.Request) -> web.Response:
+    name = os.path.basename(request.match_info.get("name", ""))
+    if not name or not name.endswith((".jpg", ".mp4")):
+        return web.json_response({"ok": False, "error": "Invalid filename"}, status=400)
+    fpath = os.path.join(CAPTURES_DIR, name)
+    if not os.path.isfile(fpath):
+        return web.json_response({"ok": False, "error": "Not found"}, status=404)
+    os.remove(fpath)
+    request.app["state"]["last_event"] = f"Deleted capture: {name}"
+    return web.json_response({"ok": True, "deleted": name})
+
+
+async def api_speak(request: web.Request) -> web.Response:
+    body = await request.json()
+    text = str(body.get("text", "")).strip()
+    if not text:
+        return web.json_response({"ok": False, "error": "empty text"}, status=400)
+    await _speak_on_esp(request.app, text)
+    await _send_esp_cmd(request.app["source"], "FACE:IDLE")
+    request.app["state"]["last_event"] = f"Spoke on ESP32: {text}"
+    return web.json_response({"ok": True, "text": text})
 
 
 async def api_wake(request: web.Request) -> web.Response:
@@ -868,7 +891,9 @@ def main() -> None:
     app.router.add_post("/api/ask", api_ask)
     app.router.add_post("/api/photo", api_photo)
     app.router.add_get("/api/captures", api_captures)
+    app.router.add_delete("/api/captures/{name}", api_delete_capture)
     app.router.add_static("/captures", CAPTURES_DIR, show_index=False)
+    app.router.add_post("/api/speak", api_speak)
     app.router.add_post("/api/wake", api_wake)
     app.router.add_post("/offer", offer)
 

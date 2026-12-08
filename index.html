@@ -3,151 +3,431 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>resbarry-ai-lab | Multi-Model AI Dashboard</title>
+  <title>Jelly AI Lab • Wireless Robotics Portal</title>
   <style>
-    :root { color-scheme: dark; --bg:#0d1015; --card:#151a22; --b:#252c38; --txt:#e6edf3; --mut:#8b949e; --acc:#3b82f6; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; }
+    :root {
+      color-scheme: dark;
+      --bg: #080b12;
+      --bg2: #0f1522;
+      --card: rgba(18, 24, 38, 0.86);
+      --card-solid: #121826;
+      --border: rgba(148, 163, 184, 0.16);
+      --border-hi: rgba(56, 189, 248, 0.45);
+      --txt: #f1f5f9;
+      --mut: #94a3b8;
+      --acc: #38bdf8;
+      --acc2: #6366f1;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --pink: #f472b6;
+    }
     * { box-sizing: border-box; }
-    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--txt); padding:14px; }
-    .wrap { max-width:980px; margin:0 auto; display:grid; gap:12px; }
-    .bar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; background:var(--card); border:1px solid var(--b); border-radius:10px; padding:10px 14px; }
-    .row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-    .badge { font-size:12px; font-weight:600; padding:3px 9px; border-radius:999px; background:#232936; color:var(--mut); }
-    .badge.ok { background:rgba(34,197,94,.15); color:var(--ok); }
-    .badge.warn { background:rgba(245,158,11,.15); color:var(--warn); }
-    .badge.err { background:rgba(239,68,68,.15); color:var(--err); }
-    .grid { display:grid; grid-template-columns:1fr 270px; gap:12px; }
-    @media (max-width:780px) { .grid { grid-template-columns:1fr; } }
-    .card { background:var(--card); border:1px solid var(--b); border-radius:10px; overflow:hidden; }
-    .video-box { background:#000; aspect-ratio:4/3; display:flex; align-items:center; justify-content:center; }
-    video { width:100%; height:100%; object-fit:contain; display:block; }
-    .panel { padding:12px; display:flex; flex-direction:column; gap:10px; }
-    .lbl { font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); margin-bottom:5px; }
-    .btns { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
-    .btns3 { display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; }
-    button { background:#232a36; color:var(--txt); border:1px solid var(--b); border-radius:7px; padding:7px 9px; font-size:12px; font-weight:600; cursor:pointer; }
-    button:hover { border-color:var(--acc); }
-    button.pri { background:var(--acc); border-color:var(--acc); color:#fff; }
-    button.on { background:rgba(34,197,94,.18); border-color:var(--ok); color:var(--ok); }
-    input[type=text] { flex:1; min-width:180px; background:#0d1015; color:var(--txt); border:1px solid var(--b); border-radius:7px; padding:8px 10px; font-size:13px; }
-    .stat { display:flex; justify-content:space-between; font-size:12px; padding:3px 0; border-bottom:1px solid #1e2430; }
-    .stat:last-child { border-bottom:none; }
-    .mut { color:var(--mut); font-size:12px; }
-    .reply { font-size:13px; line-height:1.4; padding:8px 10px; background:#0d1015; border-radius:7px; border:1px solid var(--b); min-height:38px; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif;
+      background:
+        radial-gradient(900px 420px at 12% -5%, rgba(56, 189, 248, 0.14), transparent 60%),
+        radial-gradient(700px 380px at 88% 0%, rgba(99, 102, 241, 0.14), transparent 60%),
+        var(--bg);
+      color: var(--txt);
+      padding: 16px;
+    }
+    .wrap { max-width: 1180px; margin: 0 auto; display: grid; gap: 14px; }
+
+    .card {
+      background: var(--card);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 12px 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .logo {
+      width: 34px; height: 34px; border-radius: 10px;
+      background: linear-gradient(135deg, var(--acc), var(--acc2));
+      display: grid; place-items: center;
+      font-weight: 800; font-size: 16px; color: #fff;
+      box-shadow: 0 4px 14px rgba(56, 189, 248, 0.35);
+    }
+    .brand-title { font-weight: 700; font-size: 15px; letter-spacing: -0.01em; }
+    .brand-sub { font-size: 11px; color: var(--mut); }
+
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: 12px; font-weight: 600;
+      padding: 4px 10px; border-radius: 999px;
+      background: rgba(148, 163, 184, 0.12);
+      border: 1px solid var(--border);
+      color: var(--mut);
+    }
+    .badge.ok { background: rgba(34, 197, 94, 0.14); border-color: rgba(34, 197, 94, 0.35); color: #4ade80; }
+    .badge.warn { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.35); color: #fbbf24; }
+    .badge.err { background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.35); color: #f87171; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .badge.ok .dot { animation: pulse 1.6s infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.8); } }
+
+    button {
+      background: rgba(30, 41, 59, 0.85);
+      color: var(--txt);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 8px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    }
+    button:hover { border-color: var(--border-hi); background: rgba(38, 52, 74, 0.95); transform: translateY(-1px); }
+    button:active { transform: translateY(0); }
+    button.pri {
+      background: linear-gradient(135deg, #0ea5e9, #6366f1);
+      border-color: transparent; color: #fff;
+      box-shadow: 0 4px 12px rgba(14, 165, 233, 0.25);
+    }
+    button.pri:hover { filter: brightness(1.08); }
+    button.on {
+      background: rgba(34, 197, 94, 0.18);
+      border-color: rgba(34, 197, 94, 0.55);
+      color: #4ade80;
+    }
+    button.pink { background: rgba(244, 114, 182, 0.15); border-color: rgba(244, 114, 182, 0.4); color: #f9a8d4; }
+    button.danger { background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.35); color: #fca5a5; }
+    button.sm { padding: 5px 9px; font-size: 11px; border-radius: 7px; }
+
+    .main-grid { display: grid; grid-template-columns: 1.45fr 1fr; gap: 14px; align-items: start; }
+    @media (max-width: 920px) { .main-grid { grid-template-columns: 1fr; } }
+
+    .left-col, .right-col { display: grid; gap: 14px; }
+
+    /* Video Stage */
+    .video-wrap { position: relative; background: #030508; aspect-ratio: 4/3; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+    video, #mjpg { width: 100%; height: 100%; object-fit: contain; display: block; transition: transform 0.2s ease; }
+    .video-hud {
+      position: absolute; top: 10px; right: 10px;
+      display: flex; gap: 6px; flex-wrap: wrap;
+      background: rgba(8, 11, 18, 0.65);
+      backdrop-filter: blur(8px);
+      padding: 5px; border-radius: 10px; border: 1px solid var(--border);
+    }
+    .video-hud button { padding: 5px 8px; font-size: 11px; background: rgba(30, 41, 59, 0.7); }
+    .video-foot {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+      padding: 9px 14px; border-top: 1px solid var(--border); background: rgba(10, 14, 23, 0.75);
+      font-size: 12px; color: var(--mut);
+    }
+
+    .panel { padding: 14px; display: grid; gap: 12px; }
+    .lbl { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--mut); margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; }
+
+    .input-row { display: flex; gap: 8px; flex-wrap: wrap; }
+    input[type=text] {
+      flex: 1; min-width: 190px;
+      background: rgba(8, 11, 18, 0.85);
+      color: var(--txt);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 9px 12px;
+      font-size: 13px;
+      outline: none;
+    }
+    input[type=text]:focus { border-color: var(--acc); box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.14); }
+
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip {
+      font-size: 11px; font-weight: 600; padding: 4px 9px; border-radius: 999px;
+      background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.25); color: #bae6fd;
+      cursor: pointer; transition: all 0.15s ease;
+    }
+    .chip:hover { background: rgba(56, 189, 248, 0.22); border-color: var(--acc); }
+
+    .log-box {
+      background: rgba(8, 11, 18, 0.8);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 10px;
+      max-height: 145px;
+      overflow-y: auto;
+      display: grid;
+      gap: 5px;
+      font-size: 12px;
+    }
+    .log-item { display: flex; gap: 8px; align-items: baseline; line-height: 1.35; }
+    .log-time { color: #64748b; font-size: 11px; font-family: ui-monospace, monospace; flex-shrink: 0; }
+
+    .btns2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
+    .btns3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+    .btns4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+    @media (max-width: 480px) { .btns4 { grid-template-columns: repeat(3, 1fr); } }
+
+    .stat-row { display: grid; gap: 4px; padding: 6px 0; border-bottom: 1px solid rgba(148, 163, 184, 0.1); font-size: 12px; }
+    .stat-row:last-child { border-bottom: none; }
+    .stat-top { display: flex; justify-content: space-between; }
+    .bar-bg { height: 5px; border-radius: 999px; background: rgba(148, 163, 184, 0.14); overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--acc), var(--acc2)); transition: width 0.4s ease; }
+
+    /* Gallery */
+    .gallery-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      gap: 10px;
+    }
+    .media-card {
+      background: rgba(8, 11, 18, 0.78);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: border-color 0.15s ease;
+    }
+    .media-card:hover { border-color: var(--border-hi); }
+    .media-thumb {
+      aspect-ratio: 4/3; background: #030508; cursor: pointer;
+      display: grid; place-items: center; overflow: hidden; position: relative;
+    }
+    .media-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .media-meta { padding: 7px 8px; display: grid; gap: 5px; font-size: 11px; }
+    .media-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: var(--txt); }
+    .media-actions { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
+
+    /* Modal Lightbox */
+    .modal {
+      position: fixed; inset: 0; z-index: 50;
+      background: rgba(3, 6, 12, 0.85);
+      backdrop-filter: blur(8px);
+      display: none; align-items: center; justify-content: center; padding: 18px;
+    }
+    .modal.open { display: flex; }
+    .modal-box {
+      max-width: 820px; width: 100%;
+      background: var(--card-solid);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      display: grid;
+    }
+    .modal-media { background: #000; max-height: 70vh; display: grid; place-items: center; }
+    .modal-media img, .modal-media video { max-width: 100%; max-height: 70vh; object-fit: contain; }
+    .modal-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border); }
+    .mut { color: var(--mut); }
   </style>
 </head>
 <body>
   <div class="wrap">
-    <div class="bar">
-      <div class="row">
-        <strong>resbarry-ai-lab</strong>
-        <span id="status" class="badge warn">Connecting...</span>
+    <!-- Top Header -->
+    <div class="card topbar">
+      <div class="brand">
+        <div class="logo">J</div>
+        <div>
+          <div class="brand-title">Jelly AI Lab <span class="mut" style="font-weight:500;">• raspberrypi-1</span></div>
+          <div class="brand-sub">ESP32-S3 Wireless Robotics Portal via Tailscale Funnel</div>
+        </div>
+        <span id="status" class="badge warn"><span class="dot"></span>Connecting...</span>
         <span id="modelBadge" class="badge">AI: Idle</span>
-        <span id="ice" class="mut">ICE: new</span>
+        <span id="ice" class="mut" style="font-size:11px;">ICE: new</span>
       </div>
       <div class="row">
-        <button id="wakeBtn" onclick="toggleWake()">Wake: Jelly OFF</button>
-        <button class="pri" onclick="capturePhoto()">Capture Photo</button>
-        <button onclick="askAI('Jelly capture a moment')">Capture 30s</button>
-        <button id="reconnect">Reconnect</button>
+        <button id="wakeBtn" onclick="toggleWake()">🎙️ Wake: OFF</button>
+        <button class="pri" onclick="capturePhoto()">📸 Snap Photo</button>
+        <button onclick="askAI('Jelly capture a moment')">🎬 30s Clip</button>
+        <button id="reconnect">↻ Reconnect</button>
       </div>
     </div>
 
-    <div class="card panel" style="gap:8px;">
-      <div class="row">
-        <input id="askInput" type="text" placeholder="Send wireless command (e.g. 'blush', 'beep', 'show camera', 'capture')..." />
-        <button id="voiceBtn" onclick="startVoice()">Voice</button>
-        <button class="pri" onclick="askAI()">Send</button>
+    <!-- Main 2-Column Layout -->
+    <div class="main-grid">
+      <!-- Left: Camera + Command Console -->
+      <div class="left-col">
+        <div class="card">
+          <div class="video-wrap" id="videoStage">
+            <video id="video" autoplay playsinline muted></video>
+            <img id="mjpg" style="display:none;" alt="Live MJPEG Stream" />
+            <div class="video-hud">
+              <button id="modeBtn" onclick="toggleStreamMode()">Stream: Auto</button>
+              <button onclick="toggleFlip('h')">⇄ Flip H</button>
+              <button onclick="toggleFlip('v')">⇅ Flip V</button>
+              <button onclick="toggleFullscreen()">⛶ Full</button>
+            </div>
+          </div>
+          <div class="video-foot">
+            <span id="vstats">Waiting for video...</span>
+            <span id="src">wss://tailscale-funnel/ws/esp</span>
+          </div>
+        </div>
+
+        <div class="card panel">
+          <div class="lbl">
+            <span>Wireless Command &amp; Jelly AI</span>
+            <span class="mut" style="text-transform:none;letter-spacing:0;">Natural language, face, TFT, or TTS</span>
+          </div>
+          <div class="input-row">
+            <input id="askInput" type="text" placeholder="Type command or message (e.g. 'blush', 'show camera', 'hello Jelly')..." />
+            <button id="voiceBtn" onclick="startVoice()">🎤 Voice</button>
+            <button class="pri" onclick="askAI()">Send</button>
+            <button onclick="speakDirect()" title="Speak directly on ESP32 speaker">🔊 Speak</button>
+          </div>
+          <div class="chips">
+            <span class="chip" onclick="sendCmd('FACE:BLUSH')">😊 Blush</span>
+            <span class="chip" onclick="sendCmd('FACE:ANGRY')">😠 Angry</span>
+            <span class="chip" onclick="sendCmd('FACE:HAPPY')">😄 Happy</span>
+            <span class="chip" onclick="sendCmd('FACE:SCANNING')">🔍 Scan</span>
+            <span class="chip" onclick="setTft('TFT_CAM')">📺 TFT Cam</span>
+            <span class="chip" onclick="setTft('TFT_FACE')">🤖 TFT Face</span>
+            <span class="chip" onclick="sendCmd('CHIME')">🔔 Chime</span>
+            <span class="chip" onclick="capturePhoto()">📸 Photo</span>
+          </div>
+          <div class="log-box" id="logBox">
+            <div class="log-item"><span class="log-time">--:--</span><span>Jelly Wireless Portal ready.</span></div>
+          </div>
+        </div>
       </div>
-      <div id="aiReply" class="reply mut">Jelly Portal ready.</div>
+
+      <!-- Right: Hardware Controls & Telemetry -->
+      <div class="right-col">
+        <div class="card panel">
+          <div>
+            <div class="lbl">TFT Display Mode</div>
+            <div class="btns3">
+              <button id="tftFace" class="on" onclick="setTft('TFT_FACE')">🤖 Face</button>
+              <button id="tftCam" onclick="setTft('TFT_CAM')">📷 Cam</button>
+              <button id="tftOff" onclick="setTft('TFT_OFF')">🌙 OFF</button>
+            </div>
+          </div>
+
+          <div>
+            <div class="lbl">Jelly Face Expressions</div>
+            <div class="btns4" id="faceGrid">
+              <button data-face="IDLE" onclick="setFace('IDLE')">😌 Idle</button>
+              <button data-face="LISTENING" onclick="setFace('LISTENING')">👂 Listen</button>
+              <button data-face="THINKING" onclick="setFace('THINKING')">💭 Think</button>
+              <button data-face="SCANNING" onclick="setFace('SCANNING')">🔍 Scan</button>
+              <button data-face="SPEAKING" onclick="setFace('SPEAKING')">🗣️ Speak</button>
+              <button data-face="HAPPY" onclick="setFace('HAPPY')">😄 Happy</button>
+              <button data-face="SLEEPY" onclick="setFace('SLEEPY')">🥱 Sleepy</button>
+              <button data-face="SLEEPING" onclick="setFace('SLEEPING')">😴 Sleep</button>
+              <button data-face="RECORDING" onclick="setFace('RECORDING')">⏺️ Rec</button>
+              <button data-face="BLUSH" class="pink" onclick="setFace('BLUSH')">😊 Blush</button>
+              <button data-face="ANGRY" class="danger" onclick="setFace('ANGRY')">😠 Angry</button>
+              <button data-face="RANDOM" onclick="setFace('RANDOM')">🎲 Random</button>
+            </div>
+          </div>
+
+          <div>
+            <div class="lbl">Speaker &amp; Audio</div>
+            <div class="btns3" style="margin-bottom:7px;">
+              <button onclick="sendCmd('CHIME')">🔔 Chime</button>
+              <button onclick="sendCmd('BEEP')">📟 Beep</button>
+              <button onclick="sendCmd('SIREN')">🚨 Siren</button>
+            </div>
+            <div class="btns3">
+              <button onclick="sendCmd('SCALE')">🎵 Scale</button>
+              <button id="echoOn" onclick="setEcho(true)">🔊 Echo ON</button>
+              <button id="echoOff" class="on" onclick="setEcho(false)">🔇 Echo OFF</button>
+            </div>
+          </div>
+
+          <div>
+            <div class="lbl">Raspberry Pi Telemetry</div>
+            <div class="stat-row">
+              <div class="stat-top"><span class="mut">CPU Temp</span><span id="temp">--</span></div>
+              <div class="bar-bg"><div id="tempBar" class="bar-fill" style="width:0%"></div></div>
+            </div>
+            <div class="stat-row">
+              <div class="stat-top"><span class="mut">RAM Usage</span><span id="ram">--</span></div>
+              <div class="bar-bg"><div id="ramBar" class="bar-fill" style="width:0%"></div></div>
+            </div>
+            <div class="stat-row">
+              <div class="stat-top"><span class="mut">Load (1m)</span><span id="load">--</span></div>
+            </div>
+            <div class="stat-row">
+              <div class="stat-top"><span class="mut">ESP32 Frames</span><span id="fseq">0</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
 
-    <div class="grid">
-      <div class="card">
-        <div class="video-box">
-          <video id="video" autoplay playsinline muted></video>
-          <img id="mjpg" style="display:none;width:100%;height:100%;object-fit:contain;" />
-        </div>
-        <div class="bar" style="border:none;border-top:1px solid var(--b);border-radius:0;">
-          <span id="vstats" class="mut">Waiting for video...</span>
-          <span id="src" class="mut"></span>
-        </div>
-      </div>
-
-      <div class="card panel">
-        <div>
-          <div class="lbl">TFT Display</div>
-          <div class="btns3">
-            <button id="tftFace" class="on" onclick="setTft('TFT_FACE')">Face</button>
-            <button id="tftCam" onclick="setTft('TFT_CAM')">Cam</button>
-            <button id="tftOff" onclick="setTft('TFT_OFF')">OFF</button>
-          </div>
-        </div>
-
-        <div>
-          <div class="lbl">Jelly Face Animation</div>
-          <div class="btns3">
-            <button onclick="sendCmd('FACE:IDLE')">Idle</button>
-            <button onclick="sendCmd('FACE:LISTENING')">Listen</button>
-            <button onclick="sendCmd('FACE:THINKING')">Think</button>
-            <button onclick="sendCmd('FACE:SCANNING')">Scan</button>
-            <button onclick="sendCmd('FACE:SPEAKING')">Speak</button>
-            <button onclick="sendCmd('FACE:HAPPY')">Happy</button>
-            <button onclick="sendCmd('FACE:SLEEPY')">Sleepy</button>
-            <button onclick="sendCmd('FACE:SLEEPING')">Sleep</button>
-            <button onclick="sendCmd('FACE:RECORDING')">Rec</button>
-            <button onclick="sendCmd('FACE:BLUSH')">Blush</button>
-            <button onclick="sendCmd('FACE:ANGRY')">Angry</button>
-            <button onclick="sendCmd('FACE:RANDOM')">Random</button>
-          </div>
-        </div>
-
-        <div>
-          <div class="lbl">Speaker & Mic</div>
-          <div class="btns">
-            <button onclick="sendCmd('CHIME')">Chime</button>
-            <button onclick="sendCmd('BEEP')">Beep</button>
-            <button id="echoOn" onclick="setEcho(true)">Echo ON</button>
-            <button id="echoOff" class="on" onclick="setEcho(false)">Echo OFF</button>
-          </div>
-        </div>
-
-        <div>
-          <div class="lbl">System (Pi / Host)</div>
-          <div class="stat"><span class="mut">CPU Temp</span><span id="temp">--</span></div>
-          <div class="stat"><span class="mut">Load (1m)</span><span id="load">--</span></div>
-          <div class="stat"><span class="mut">RAM</span><span id="ram">--</span></div>
-          <div class="stat"><span class="mut">Frames</span><span id="fseq">0</span></div>
-        </div>
-        <div id="cmdMsg" class="mut"></div>
-      </div>
-    </div>
-
-    <div class="card panel" style="gap:8px;">
+    <!-- Visual Media Gallery -->
+    <div class="card panel">
       <div class="row" style="justify-content:space-between;">
-        <div class="lbl" style="margin:0;">Captured Photos &amp; Videos (Download)</div>
-        <button onclick="loadCaptures()">Refresh</button>
+        <div>
+          <div class="lbl" style="margin:0;">Captured Photos &amp; Videos</div>
+          <div class="mut" style="font-size:11px;">Click any item to preview, download, or delete</div>
+        </div>
+        <button class="sm" onclick="loadCaptures()">↻ Refresh Gallery</button>
       </div>
-      <div id="photoPreview" style="display:none;gap:10px;align-items:center;flex-wrap:wrap;">
-        <img id="lastPhoto" style="max-height:140px;border-radius:8px;border:1px solid var(--b);" />
-        <a id="downloadPhoto" download class="badge ok" style="text-decoration:none;padding:8px 12px;">Download Photo</a>
+      <div id="gallery" class="gallery-grid"></div>
+    </div>
+  </div>
+
+  <!-- Lightbox Modal -->
+  <div class="modal" id="modal" onclick="if(event.target===this) closeModal()">
+    <div class="modal-box">
+      <div class="modal-media" id="modalMedia"></div>
+      <div class="modal-bar">
+        <span id="modalTitle" style="font-size:13px;font-weight:600;"></span>
+        <div class="row">
+          <a id="modalDownload" download class="badge ok" style="text-decoration:none;padding:7px 12px;">⬇ Download</a>
+          <button id="modalDelete" class="danger sm">🗑 Delete</button>
+          <button class="sm" onclick="closeModal()">✕ Close</button>
+        </div>
       </div>
-      <div id="gallery" class="row" style="gap:8px;"></div>
     </div>
   </div>
 
   <script>
     const $ = (id) => document.getElementById(id);
-    let pc = null, statsTimer = null;
+    let pc = null, statsTimer = null, wakeActive = false;
+    let flipH = false, flipV = false, forceMjpeg = false, lastSeqSeen = -1;
 
-    function setStatus(t, c) { $("status").textContent = t; $("status").className = "badge " + c; }
+    function addLog(msg, kind = "") {
+      const box = $("logBox");
+      const now = new Date();
+      const t = now.toTimeString().slice(0, 5);
+      const item = document.createElement("div");
+      item.className = "log-item";
+      const color = kind === "ok" ? "#4ade80" : kind === "err" ? "#f87171" : "#e2e8f0";
+      item.innerHTML = `<span class="log-time">${t}</span><span style="color:${color}">${escapeHtml(msg)}</span>`;
+      box.prepend(item);
+      while (box.children.length > 10) box.removeChild(box.lastChild);
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function setStatus(t, c) {
+      $("status").innerHTML = `<span class="dot"></span>${escapeHtml(t)}`;
+      $("status").className = "badge " + c;
+    }
 
     async function sendCmd(cmd) {
-      $("cmdMsg").textContent = "Sending " + cmd + "...";
       try {
-        const r = await fetch("/api/cmd", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({cmd}) });
+        const r = await fetch("/api/cmd", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cmd }) });
         const d = await r.json();
-        $("cmdMsg").textContent = d.ok ? "Sent: " + cmd : "Failed: " + (d.error || "err");
-      } catch (e) { $("cmdMsg").textContent = "Error: " + e.message; }
+        addLog(d.ok ? `CMD → ${cmd}` : `Failed (${cmd}): ${d.error || "err"}`, d.ok ? "ok" : "err");
+      } catch (e) { addLog(`CMD error: ${e.message}`, "err"); }
+    }
+
+    function setFace(name) {
+      document.querySelectorAll("#faceGrid button").forEach((b) => b.classList.toggle("on", b.dataset.face === name));
+      sendCmd("FACE:" + name);
     }
 
     function setEcho(on) {
@@ -166,104 +446,195 @@
     async function askAI(overrideText) {
       const text = (overrideText !== undefined ? overrideText : $("askInput").value).trim();
       if (!text) return;
+      if (overrideText === undefined) $("askInput").value = "";
       $("modelBadge").textContent = "AI: Routing...";
       $("modelBadge").className = "badge warn";
-      $("aiReply").textContent = "Thinking...";
+      addLog("You → " + text);
       try {
-        const r = await fetch("/api/ask", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({text}) });
+        const r = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
         const d = await r.json();
         if (d.ok) {
-          $("modelBadge").textContent = d.model;
+          $("modelBadge").textContent = d.model || "Jelly";
           $("modelBadge").className = "badge ok";
-          $("aiReply").textContent = d.reply;
+          addLog("Jelly → " + d.reply, "ok");
         } else {
           $("modelBadge").textContent = "AI: Error";
           $("modelBadge").className = "badge err";
-          $("aiReply").textContent = d.error || "Request failed";
+          addLog("AI Error: " + (d.error || "failed"), "err");
         }
       } catch (e) {
         $("modelBadge").textContent = "AI: Error";
         $("modelBadge").className = "badge err";
-        $("aiReply").textContent = e.message;
+        addLog("AI Error: " + e.message, "err");
       }
+    }
+
+    async function speakDirect() {
+      const text = $("askInput").value.trim();
+      if (!text) return;
+      $("askInput").value = "";
+      addLog("Speak on ESP32 → " + text);
+      try {
+        const r = await fetch("/api/speak", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+        const d = await r.json();
+        if (!d.ok) addLog("Speak failed: " + (d.error || "err"), "err");
+      } catch (e) { addLog("Speak error: " + e.message, "err"); }
     }
 
     $("askInput").addEventListener("keydown", (e) => { if (e.key === "Enter") askAI(); });
 
-    let wakeActive = false;
-
     async function toggleWake() {
       try {
-        const r = await fetch("/api/wake", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enabled: !wakeActive }),
-        });
+        const r = await fetch("/api/wake", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: !wakeActive }) });
         const d = await r.json();
         wakeActive = !!d.wake_enabled;
-        $("wakeBtn").textContent = wakeActive ? "Wake: Jelly ON (ESP Mic)" : "Wake: Jelly OFF";
+        $("wakeBtn").textContent = wakeActive ? "🎙️ Wake: Jelly ON" : "🎙️ Wake: OFF";
         $("wakeBtn").className = wakeActive ? "on" : "";
-      } catch (e) {
-        $("aiReply").textContent = "Wake toggle error: " + e.message;
-      }
+        addLog("Wake word " + (wakeActive ? "enabled" : "disabled"), "ok");
+      } catch (e) { addLog("Wake toggle error: " + e.message, "err"); }
     }
 
     function startVoice() {
       const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SR) { $("aiReply").textContent = "SpeechRecognition not supported in this browser; type your prompt."; return; }
+      if (!SR) { addLog("Browser SpeechRecognition unavailable; type your command.", "err"); return; }
       const rec = new SR();
       rec.lang = "en-US";
-      $("voiceBtn").textContent = "Listening...";
+      $("voiceBtn").textContent = "🎙️ Listening...";
       sendCmd("FACE:LISTENING");
       rec.onresult = (ev) => {
         const txt = ev.results[0][0].transcript;
         $("askInput").value = txt;
-        $("voiceBtn").textContent = "Voice";
+        $("voiceBtn").textContent = "🎤 Voice";
         askAI(txt);
       };
-      rec.onerror = () => { $("voiceBtn").textContent = "Voice"; sendCmd("FACE:IDLE"); };
-      rec.onend = () => { $("voiceBtn").textContent = "Voice"; };
+      rec.onerror = () => { $("voiceBtn").textContent = "🎤 Voice"; sendCmd("FACE:IDLE"); };
+      rec.onend = () => { $("voiceBtn").textContent = "🎤 Voice"; };
       rec.start();
     }
 
     async function capturePhoto() {
-      $("cmdMsg").textContent = "Capturing photo...";
+      addLog("Capturing photo...");
       try {
         const r = await fetch("/api/photo", { method: "POST" });
         const d = await r.json();
         if (d.ok) {
-          $("lastPhoto").src = d.url;
-          $("downloadPhoto").href = d.url;
-          $("downloadPhoto").download = d.filename;
-          $("photoPreview").style.display = "flex";
-          $("cmdMsg").textContent = "Saved: " + d.filename;
+          addLog("Saved photo: " + d.filename, "ok");
           loadCaptures();
         } else {
-          $("cmdMsg").textContent = "Capture failed: " + (d.error || "err");
+          addLog("Capture failed: " + (d.error || "err"), "err");
         }
-      } catch (e) {
-        $("cmdMsg").textContent = "Error: " + e.message;
-      }
+      } catch (e) { addLog("Capture error: " + e.message, "err"); }
     }
+
+    async function deleteCapture(name) {
+      try {
+        const r = await fetch("/api/captures/" + encodeURIComponent(name), { method: "DELETE" });
+        const d = await r.json();
+        if (d.ok) {
+          addLog("Deleted: " + name, "ok");
+          closeModal();
+          loadCaptures();
+        }
+      } catch (e) { addLog("Delete error: " + e.message, "err"); }
+    }
+
+    function openModal(file) {
+      const box = $("modalMedia");
+      box.innerHTML = "";
+      if (file.name.endsWith(".mp4")) {
+        const v = document.createElement("video");
+        v.src = file.url; v.controls = true; v.autoplay = true;
+        box.appendChild(v);
+      } else {
+        const img = document.createElement("img");
+        img.src = file.url; img.alt = file.name;
+        box.appendChild(img);
+      }
+      $("modalTitle").textContent = `${file.name} (${Math.round(file.size / 1024)} KB)`;
+      $("modalDownload").href = file.url;
+      $("modalDownload").download = file.name;
+      $("modalDelete").onclick = () => deleteCapture(file.name);
+      $("modal").classList.add("open");
+    }
+    function closeModal() { $("modal").classList.remove("open"); $("modalMedia").innerHTML = ""; }
 
     async function loadCaptures() {
       try {
         const d = await (await fetch("/api/captures")).json();
         const g = $("gallery");
         g.innerHTML = "";
-        (d.files || []).forEach((f) => {
-          const a = document.createElement("a");
-          a.href = f.url;
-          a.download = f.name;
-          a.className = "badge";
-          a.style.textDecoration = "none";
-          a.textContent = `${f.name} (${Math.round(f.size / 1024)} KB)`;
-          g.appendChild(a);
+        const files = d.files || [];
+        if (!files.length) {
+          g.innerHTML = '<div class="mut" style="font-size:12px;">No captures yet. Click "Snap Photo" or "30s Clip" above!</div>';
+          return;
+        }
+        files.forEach((f) => {
+          const card = document.createElement("div");
+          card.className = "media-card";
+          const isVid = f.name.endsWith(".mp4");
+          const thumb = document.createElement("div");
+          thumb.className = "media-thumb";
+          thumb.onclick = () => openModal(f);
+          if (isVid) {
+            thumb.innerHTML = `<div style="text-align:center;"><div style="font-size:28px;">🎬</div><div class="mut" style="font-size:11px;">MP4 Video</div></div>`;
+          } else {
+            const img = document.createElement("img");
+            img.src = f.url; img.loading = "lazy"; img.alt = f.name;
+            thumb.appendChild(img);
+          }
+          const meta = document.createElement("div");
+          meta.className = "media-meta";
+          meta.innerHTML = `
+            <div class="media-name" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</div>
+            <div class="media-actions">
+              <span class="mut">${Math.round(f.size / 1024)} KB</span>
+              <div class="row" style="gap:4px;">
+                <a href="${f.url}" download="${escapeHtml(f.name)}" class="badge ok" style="text-decoration:none;padding:2px 7px;font-size:11px;">⬇</a>
+                <button class="danger sm" style="padding:2px 6px;" onclick="deleteCapture('${escapeHtml(f.name)}')">✕</button>
+              </div>
+            </div>`;
+          card.appendChild(thumb);
+          card.appendChild(meta);
+          g.appendChild(card);
         });
       } catch {}
     }
 
+    function applyFlip() {
+      const tr = `scale(${flipH ? -1 : 1}, ${flipV ? -1 : 1})`;
+      $("video").style.transform = tr;
+      $("mjpg").style.transform = tr;
+    }
+    function toggleFlip(axis) {
+      if (axis === "h") flipH = !flipH;
+      else flipV = !flipV;
+      applyFlip();
+    }
+    function toggleFullscreen() {
+      const el = $("videoStage");
+      if (!document.fullscreenElement) el.requestFullscreen?.();
+      else document.exitFullscreen?.();
+    }
+
+    function useMjpeg(label = "Live (MJPEG)") {
+      if (statsTimer) clearInterval(statsTimer);
+      if (pc) { pc.close(); pc = null; }
+      $("video").style.display = "none";
+      $("mjpg").src = "/stream.mjpg?t=" + Date.now();
+      $("mjpg").style.display = "block";
+      setStatus(label, "ok");
+      $("vstats").textContent = "MJPEG stream active";
+    }
+
+    function toggleStreamMode() {
+      forceMjpeg = !forceMjpeg;
+      $("modeBtn").textContent = forceMjpeg ? "Stream: MJPEG" : "Stream: Auto";
+      if (forceMjpeg) useMjpeg("Live (MJPEG)");
+      else startWebRTC().catch(() => useMjpeg("Live (MJPEG)"));
+    }
+
     async function startWebRTC() {
+      if (forceMjpeg) { useMjpeg(); return; }
       if (statsTimer) clearInterval(statsTimer);
       if (pc) pc.close();
       setStatus("Connecting...", "warn");
@@ -290,7 +661,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sdp: pc.localDescription.sdp, type: pc.localDescription.type }),
       });
-      if (!resp.ok) { setStatus("Offer failed", "err"); return; }
+      if (!resp.ok) { useMjpeg("Live (MJPEG)"); return; }
       await pc.setRemoteDescription(await resp.json());
 
       let zeroChecks = 0;
@@ -306,43 +677,36 @@
             if ((r.framesDecoded || 0) > 0) gotVideo = true;
           }
         });
-        if (!gotVideo) {
-          zeroChecks++;
-          if (zeroChecks >= 4) {
-            $("video").style.display = "none";
-            $("mjpg").src = "/stream.mjpg";
-            $("mjpg").style.display = "block";
-            setStatus("Live (MJPEG)", "ok");
-            clearInterval(statsTimer);
-          }
-        }
+        if (!gotVideo && ++zeroChecks >= 4) useMjpeg("Live (MJPEG)");
       }, 1000);
     }
 
     async function pollPiStats() {
       try {
         const d = await (await fetch("/api/stats")).json();
-        $("temp").textContent = d.temp_c !== null ? d.temp_c + " °C" : "N/A";
+        if (d.temp_c !== null) {
+          $("temp").textContent = d.temp_c + " °C";
+          $("tempBar").style.width = Math.min(100, Math.max(5, (d.temp_c / 85) * 100)) + "%";
+        } else $("temp").textContent = "N/A";
         $("load").textContent = d.load_1m !== null ? d.load_1m : "N/A";
-        $("ram").textContent = d.mem_total_mb ? `${d.mem_used_mb}/${d.mem_total_mb} MB` : "N/A";
+        if (d.mem_total_mb) {
+          $("ram").textContent = `${d.mem_used_mb}/${d.mem_total_mb} MB`;
+          $("ramBar").style.width = Math.min(100, (d.mem_used_mb / d.mem_total_mb) * 100) + "%";
+        } else $("ram").textContent = "N/A";
         $("fseq").textContent = d.frame_seq;
         $("src").textContent = d.stream_url || "";
-        if (d.last_event && !$("askInput").matches(":focus")) {
-          $("aiReply").textContent = d.last_event;
-        }
-        if (d.last_model) {
-          $("modelBadge").textContent = d.last_model;
-        }
+        if (d.last_model) $("modelBadge").textContent = d.last_model;
         if (typeof d.wake_enabled === "boolean") {
           wakeActive = d.wake_enabled;
-          $("wakeBtn").textContent = wakeActive ? "Wake: Jelly ON (ESP Mic)" : "Wake: Jelly OFF";
+          $("wakeBtn").textContent = wakeActive ? "🎙️ Wake: Jelly ON" : "🎙️ Wake: OFF";
           $("wakeBtn").className = wakeActive ? "on" : "";
         }
+        lastSeqSeen = d.frame_seq;
       } catch {}
     }
 
-    $("reconnect").onclick = () => startWebRTC().catch(() => setStatus("Error", "err"));
-    startWebRTC().catch(() => setStatus("Error", "err"));
+    $("reconnect").onclick = () => startWebRTC().catch(() => useMjpeg("Live (MJPEG)"));
+    startWebRTC().catch(() => useMjpeg("Live (MJPEG)"));
     pollPiStats();
     loadCaptures();
     setInterval(pollPiStats, 3000);
