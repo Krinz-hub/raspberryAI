@@ -240,14 +240,19 @@ def text_to_pcm_16k(text: str) -> bytes:
 
     say_bin = shutil.which("say")
     if say_bin:
-        with tempfile.NamedTemporaryFile(suffix=".aiff", delete=False) as tmp:
-            aiff_path = tmp.name
+        wav_path = os.path.join(tempfile.gettempdir(), f"tara_{os.getpid()}_{int(time.time()*1000)}.wav")
         try:
-            subprocess.run([say_bin, "-o", aiff_path, text], check=True, timeout=15)
-            return _file_to_pcm_16k(aiff_path)
+            subprocess.run(
+                [say_bin, "-o", wav_path, "--file-format=WAVE", "--data-format=LEI16@16000", text],
+                check=True,
+                timeout=15,
+            )
+            return _file_to_pcm_16k(wav_path)
+        except Exception as exc:
+            log.warning("say TTS failed: %s", exc)
         finally:
-            if os.path.exists(aiff_path):
-                os.unlink(aiff_path)
+            if os.path.exists(wav_path):
+                os.unlink(wav_path)
 
     return b""
 

@@ -324,12 +324,13 @@ def _read_pi_stats() -> dict:
 
 async def api_stats(request: web.Request) -> web.Response:
     source = request.app["source"]
+    st = request.app["state"]
     data = _read_pi_stats()
     data["frame_seq"] = source.frame_seq
     data["stream_url"] = source.url
     data["has_frame"] = source.latest_jpeg is not None
-    data["last_event"] = request.app.get("last_event", "")
-    data["last_model"] = request.app.get("last_model", "Tara: Idle")
+    data["last_event"] = st.get("last_event", "")
+    data["last_model"] = st.get("last_model", "Tara: Idle")
     return web.json_response(data)
 
 
@@ -396,7 +397,8 @@ async def api_ask(request: web.Request) -> web.Response:
         return web.json_response({"ok": False, "error": "empty text"}, status=400)
 
     source = request.app["source"]
-    request.app["busy"] = True
+    st = request.app["state"]
+    st["busy"] = True
     try:
         await _send_esp_cmd(source, "FACE:THINKING")
         action, model = await plan_with_tara_slm(text)
@@ -405,8 +407,8 @@ async def api_ask(request: web.Request) -> web.Response:
         if tool == "capture_moment":
             secs = max(5, min(60, int(action.get("seconds", 30))))
             await _send_esp_cmd(source, "FACE:RECORDING")
-            request.app["last_model"] = "Tara Agent (Recording 30s)"
-            request.app["last_event"] = f"Recording {secs}s moment..."
+            st["last_model"] = "Tara Agent (Recording 30s)"
+            st["last_event"] = f"Recording {secs}s moment..."
             _, _, reply = await capture_moment_video(source, seconds=secs)
         elif tool == "see_camera":
             await _send_esp_cmd(source, "FACE:SCANNING")
@@ -434,42 +436,43 @@ async def api_ask(request: web.Request) -> web.Response:
         if len(CONVO_HISTORY) > 12:
             del CONVO_HISTORY[: len(CONVO_HISTORY) - 12]
 
-        request.app["last_model"] = model
-        request.app["last_event"] = reply
+        st["last_model"] = model
+        st["last_event"] = reply
         await _speak_on_esp(request.app, reply)
         await _send_esp_cmd(source, "FACE:HAPPY")
         await asyncio.sleep(1.5)
         await _send_esp_cmd(source, "FACE:IDLE")
         return web.json_response({"ok": True, "tool": tool, "model": model, "reply": reply})
     finally:
-        request.app["busy"] = False
+        st["busy"] = False
 
 
 async def presence_loop(app: web.Application) -> None:
     """Detect when Dev appears in front of the camera and greet as Tara."""
     source = app["source"]
+    st = app["state"]
     loop = asyncio.get_running_loop()
     was_present = False
     last_greet = 0.0
     while True:
         try:
             await asyncio.sleep(1.5)
-            if app.get("busy") or not source.latest_jpeg:
+            if st.get("busy") or not source.latest_jpeg:
                 continue
             present = await loop.run_in_executor(None, detect_person_in_frame, source.latest_jpeg)
             now = time.monotonic()
             if present and not was_present and (now - last_greet) > 60.0:
                 last_greet = now
-                app["busy"] = True
+                st["busy"] = True
                 try:
                     greeting = "Hi Dev, how can I help you? I am Tara."
-                    app["last_model"] = "Tara Presence (OpenCV)"
-                    app["last_event"] = greeting
+                    st["last_model"] = "Tara Presence (OpenCV)"
+                    st["last_event"] = greeting
                     await _send_esp_cmd(source, "FACE:HAPPY")
                     await _speak_on_esp(app, greeting)
                     await _send_esp_cmd(source, "FACE:IDLE")
                 finally:
-                    app["busy"] = False
+                    st["busy"] = False
             was_present = present
         except asyncio.CancelledError:
             raise
@@ -537,6 +540,7 @@ def main() -> None:
 
     app = web.Application()
     app["pcs"] = set()
+    app["state"] = {"busy": False, "last_event": "", "last_model": "Tara: Idle"}
     app["source"] = SerialSource(args.serial) if args.serial else MJPEGSource(args.url)
     app.on_startup.append(on_startup)
     app.on_shutdown.append(on_shutdown)
