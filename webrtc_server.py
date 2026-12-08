@@ -196,9 +196,16 @@ class SerialSource:
                 os.write(fd, b"STREAM\n")
 
                 buf = bytearray()
+                last_frame_t = time.monotonic()
                 while not self._stop_event.is_set():
                     r, _, _ = select.select([fd], [], [], 0.2)
                     if not r:
+                        if time.monotonic() - last_frame_t > 2.0:
+                            try:
+                                os.write(fd, b"STREAM\n")
+                            except OSError:
+                                break
+                            last_frame_t = time.monotonic()
                         continue
                     try:
                         chunk = os.read(fd, 65536)
@@ -225,6 +232,7 @@ class SerialSource:
                         newest = bytes(buf[idx + 8 : idx + 8 + length])
                         del buf[: idx + 8 + length]
                     if newest is not None:
+                        last_frame_t = time.monotonic()
                         self._publish(newest)
             except Exception as exc:
                 log.warning("Serial stream error (%s); retrying in 1s...", exc)
