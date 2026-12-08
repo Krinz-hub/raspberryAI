@@ -233,17 +233,16 @@ void tftTask(void* param) {
           if (TJpgDec.drawJpg(0, 0, localBuf, len) == JDR_OK) {
             tft.startWrite();
             tft.setAddrWindow(0, 4, TFT_IMG_W, TFT_IMG_H);
-            tftSPI.setFrequency(60000000);
-            tftSPI.writeBytes((const uint8_t*)tftRgbBuf, TFT_IMG_W * TFT_IMG_H * 2);
+            tft.writePixels(tftRgbBuf, TFT_IMG_W * TFT_IMG_H);
             tft.endWrite();
           }
-          vTaskDelay(1);
+          vTaskDelay(pdMS_TO_TICKS(5));
           continue;
         }
       }
       xSemaphoreGive(tftMutex);
     }
-    vTaskDelay(1);
+    vTaskDelay(pdMS_TO_TICKS(10));
   }
 }
 
@@ -484,11 +483,11 @@ void initTFT() {
   tftSPI.begin(TFT_SCK, -1, TFT_MOSI, TFT_CS);
   tft.initR(INITR_BLACKTAB);
   tft.setRotation(1); // 160x128 landscape
-  tft.setSPISpeed(60000000);
+  tft.setSPISpeed(27000000);
   tft.fillScreen(ST77XX_BLACK);
 
   TJpgDec.setJpgScale(jpgScaleForTft);
-  TJpgDec.setSwapBytes(true); // big-endian RGB565 for direct 60MHz SPI DMA writeBytes
+  TJpgDec.setSwapBytes(false);
   TJpgDec.setCallback(tftOutput);
 
   faceCanvas = new GFXcanvas16(TFT_W, TFT_H);
