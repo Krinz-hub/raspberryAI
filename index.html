@@ -77,6 +77,14 @@
         </div>
 
         <div>
+          <div class="lbl" style="margin-bottom:6px;">TFT Display</div>
+          <div class="btns">
+            <button id="tftOn" onclick="setTft(true)">TFT ON</button>
+            <button id="tftOff" class="on" onclick="setTft(false)">TFT OFF</button>
+          </div>
+        </div>
+
+        <div>
           <div class="lbl" style="margin-bottom:4px;">System (Pi / Host)</div>
           <div class="stat"><span class="mut">CPU Temp</span><span id="temp">--</span></div>
           <div class="stat"><span class="mut">Load (1m)</span><span id="load">--</span></div>
@@ -107,6 +115,12 @@
       $("echoOn").className = on ? "on" : "";
       $("echoOff").className = on ? "" : "on";
       sendCmd(on ? "ECHO_ON" : "ECHO_OFF");
+    }
+
+    function setTft(on) {
+      $("tftOn").className = on ? "on" : "";
+      $("tftOff").className = on ? "" : "on";
+      sendCmd(on ? "TFT_ON" : "TFT_OFF");
     }
 
     $("snap").onclick = () => {

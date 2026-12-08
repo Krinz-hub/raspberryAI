@@ -290,7 +290,7 @@ async def api_stats(request: web.Request) -> web.Response:
 async def api_cmd(request: web.Request) -> web.Response:
     body = await request.json()
     cmd = str(body.get("cmd", "")).strip().upper()
-    allowed = {"CHIME", "BEEP", "SIREN", "SCALE", "ECHO_ON", "ECHO_OFF"}
+    allowed = {"CHIME", "BEEP", "SIREN", "SCALE", "ECHO_ON", "ECHO_OFF", "TFT_ON", "TFT_OFF"}
     if cmd not in allowed:
         return web.json_response({"ok": False, "error": "invalid cmd"}, status=400)
     source = request.app["source"]
@@ -299,7 +299,12 @@ async def api_cmd(request: web.Request) -> web.Response:
         return web.json_response({"ok": ok, "cmd": cmd})
     # Fallback to ESP32 HTTP API when running over Wi-Fi URL
     base = source.url.replace(":81/stream", "")
-    path = "/echo?on=1" if cmd == "ECHO_ON" else "/echo?on=0" if cmd == "ECHO_OFF" else f"/sound?type={cmd.lower()}"
+    if cmd in ("ECHO_ON", "ECHO_OFF"):
+        path = "/echo?on=" + ("1" if cmd == "ECHO_ON" else "0")
+    elif cmd in ("TFT_ON", "TFT_OFF"):
+        path = "/tft?on=" + ("1" if cmd == "TFT_ON" else "0")
+    else:
+        path = f"/sound?type={cmd.lower()}"
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3)) as session:
             async with session.get(base + path) as resp:

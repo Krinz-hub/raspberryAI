@@ -52,6 +52,7 @@ struct CamPins {
 static SPIClass tftSPI(HSPI);
 static Adafruit_ST7735 tft(&tftSPI, TFT_CS, TFT_DC, TFT_RST);
 static bool tftReady = false;
+static volatile bool tftEnabled = false;
 static uint8_t* tftJpgBuf = nullptr;
 static uint16_t* tftRgbBuf = nullptr;
 static size_t tftJpgLen = 0;
@@ -74,7 +75,7 @@ bool tftOutput(int16_t x, int16_t y, uint16_t w, uint16_t h, uint16_t* bitmap) {
 void tftTask(void* param) {
   static uint8_t* localBuf = nullptr;
   for (;;) {
-    if (tftReady && tftHasNewFrame && xSemaphoreTake(tftMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+    if (tftReady && tftEnabled && tftHasNewFrame && xSemaphoreTake(tftMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
       size_t len = tftJpgLen;
       if (len > 0 && len <= 65536) {
         if (!localBuf) localBuf = (uint8_t*)ps_malloc(65536);
@@ -297,20 +298,25 @@ void initAudio() {
   }
 }
 
+void setTftEnabled(bool on) {
+  if (!tftReady) return;
+  tftEnabled = on;
+  if (on) {
+    tft.enableDisplay(true);
+  } else {
+    tft.fillScreen(ST77XX_BLACK);
+    tft.enableDisplay(false);
+  }
+}
+
 void initTFT() {
   tftSPI.begin(TFT_SCK, -1, TFT_MOSI, TFT_CS);
   tft.initR(INITR_BLACKTAB);
   tft.setRotation(1); // 160x128 landscape
   tft.setSPISpeed(40000000);
   tft.fillScreen(ST77XX_BLACK);
-#if !ENABLE_TFT
+  tftEnabled = false;
   tft.enableDisplay(false);
-  Serial.println("ST7735 TFT turned off (ENABLE_TFT=0)");
-  return;
-#endif
-  tft.setTextColor(ST77XX_WHITE);
-  tft.setCursor(10, 56);
-  tft.print("ESP32-S3 CAM");
 
   TJpgDec.setJpgScale(jpgScaleForTft);
   TJpgDec.setSwapBytes(false);
@@ -326,7 +332,7 @@ void initTFT() {
   if (tftReady) {
     xTaskCreatePinnedToCore(tftTask, "tftTask", 8192, nullptr, 1, nullptr, 0);
   }
-  Serial.println("OceanLabz ST7735 128x160 TFT initialized");
+  Serial.println("OceanLabz ST7735 128x160 TFT ready (initially OFF)");
 }
 
 void connectWiFi() {
@@ -440,6 +446,12 @@ void setup() {
     }
     server.send(200, "text/plain", echoMode ? "echo=ON" : "echo=OFF");
   });
+  server.on("/tft", []() {
+    if (server.hasArg("on")) {
+      setTftEnabled(server.arg("on") == "1" || server.arg("on") == "true");
+    }
+    server.send(200, "text/plain", tftEnabled ? "tft=ON" : "tft=OFF");
+  });
   server.begin();
   streamServer.begin();
   Serial.println("HTTP servers ready (port 80 and 81). Send STREAM over Serial for USB mode.");
@@ -494,6 +506,10 @@ void loop() {
       echoMode = true;
     } else if (cmd == "ECHO_OFF") {
       echoMode = false;
+    } else if (cmd == "TFT_ON") {
+      setTftEnabled(true);
+    } else if (cmd == "TFT_OFF") {
+      setTftEnabled(false);
     } else if (cmd == "AUDIO_RAW") {
       // Packetized 16kHz 16-bit mono PCM: [0x55, 0xAA, lenLo, lenHi, ...samples]
       unsigned long lastRx = millis();
@@ -588,7 +604,7 @@ void loop() {
   }
 
   bool needHttp = streamClient && streamClient.connected();
-  if (needHttp || serialStreamMode || tftReady) {
+  if (needHttp || serialStreamMode || (tftReady && tftEnabled)) {
     camera_fb_t* fb = esp_camera_fb_get();
     if (fb) {
       if (needHttp) {
@@ -597,7 +613,7 @@ void loop() {
       if (serialStreamMode) {
         sendSerialFrame(fb);
       }
-      if (tftReady && !tftHasNewFrame && fb->len <= 65536) {
+      if (tftReady && tftEnabled && !tftHasNewFrame && fb->len <= 65536) {
         if (xSemaphoreTake(tftMutex, 0) == pdTRUE) {
           memcpy(tftJpgBuf, fb->buf, fb->len);
           tftJpgLen = fb->len;
