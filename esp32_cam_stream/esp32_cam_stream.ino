@@ -1028,8 +1028,10 @@ void sendSerialMicPcm(int sec) {
                        (uint8_t)((dataBytes >> 8) & 0xFF),
                        (uint8_t)((dataBytes >> 16) & 0xFF),
                        (uint8_t)((dataBytes >> 24) & 0xFF)};
-  Serial.write(header, 8);
-  Serial.write((const uint8_t *)pcm, dataBytes);
+  if (!wsConnected || serialStreamMode) {
+    Serial.write(header, 8);
+    Serial.write((const uint8_t *)pcm, dataBytes);
+  }
   if (wsConnected) {
     uint8_t *wsPkt = (uint8_t *)ps_malloc(8 + dataBytes);
     if (wsPkt) {

@@ -6,7 +6,7 @@ REPO_DIR="$(pwd)"
 PORT="${PORT:-8080}"
 HOST="${HOST:-0.0.0.0}"
 ESP_WS_TOKEN="${ESP_WS_TOKEN:-jelly-lab-2026}"
-WAKE_WORD="${WAKE_WORD:-0}"
+WAKE_WORD="${WAKE_WORD:-1}"
 OLLAMA_MODEL="${OLLAMA_MODEL:-qwen2.5:0.5b}"
 OS_NAME="$(uname -s)"
 

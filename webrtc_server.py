@@ -752,6 +752,32 @@ async def api_wake(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "wake_enabled": st["wake_enabled"]})
 
 
+async def api_listen(request: web.Request) -> web.Response:
+    """Record 4s from ESP32 INMP441 mic, transcribe locally, and respond via Jelly AI."""
+    source = request.app["source"]
+    st = request.app["state"]
+    if st.get("busy"):
+        return web.json_response({"ok": False, "error": "Jelly is busy"}, status=409)
+    st["busy"] = True
+    try:
+        await _send_esp_cmd(source, "BEEP")
+        await _send_esp_cmd(source, "FACE:LISTENING")
+        pcm = await _record_esp_mic(source, sec=4)
+        if not pcm:
+            await _send_esp_cmd(source, "FACE:IDLE")
+            return web.json_response({"ok": False, "error": "No audio from ESP32 mic"}, status=503)
+        loop = asyncio.get_running_loop()
+        txt = await loop.run_in_executor(None, transcribe_pcm_16k, pcm, 120.0)
+        if not txt:
+            await _send_esp_cmd(source, "FACE:IDLE")
+            return web.json_response({"ok": False, "error": "Could not hear speech clearly"}, status=200)
+    finally:
+        st["busy"] = False
+    res = await process_jelly_query(request.app, txt)
+    res["heard"] = txt
+    return web.json_response(res)
+
+
 async def esp_wake_loop(app: web.Application) -> None:
     """Continuously listen to the ESP32 INMP441 mic for the wake word 'Jelly'."""
     source = app["source"]
@@ -921,6 +947,7 @@ def main() -> None:
     app.router.add_static("/captures", CAPTURES_DIR, show_index=False)
     app.router.add_post("/api/speak", api_speak)
     app.router.add_post("/api/wake", api_wake)
+    app.router.add_post("/api/listen", api_listen)
     app.router.add_post("/offer", offer)
 
     log.info("Starting WebRTC server at http://%s:%d (source=%s)", args.host, args.port, args.url)
