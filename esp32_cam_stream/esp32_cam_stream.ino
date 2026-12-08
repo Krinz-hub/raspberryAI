@@ -813,6 +813,25 @@ void sendSerialFrame(camera_fb_t* fb) {
   Serial.write(fb->buf, fb->len);
 }
 
+void sendSerialMicPcm(int sec) {
+  sec = constrain(sec, 1, 5);
+  size_t samples = (size_t)AUDIO_SAMPLE_RATE * (size_t)sec;
+  size_t dataBytes = samples * sizeof(int16_t);
+  int16_t* pcm = (int16_t*)ps_malloc(dataBytes);
+  if (!pcm || !recordMicPcm(pcm, samples)) {
+    if (pcm) free(pcm);
+    return;
+  }
+  uint8_t header[8] = {0xBB, 0x66, 0xBB, 0x66,
+                       (uint8_t)(dataBytes & 0xFF),
+                       (uint8_t)((dataBytes >> 8) & 0xFF),
+                       (uint8_t)((dataBytes >> 16) & 0xFF),
+                       (uint8_t)((dataBytes >> 24) & 0xFF)};
+  Serial.write(header, 8);
+  Serial.write((const uint8_t*)pcm, dataBytes);
+  free(pcm);
+}
+
 void handleSerialCommand(const String& cmd) {
   if (cmd != "STREAM" && cmd != "STOP") {
     lastActivityMs = millis();
@@ -839,6 +858,9 @@ void handleSerialCommand(const String& cmd) {
     setTftMode(TFT_CAM);
   } else if (cmd == "TFT_OFF") {
     setTftMode(TFT_OFF);
+  } else if (cmd.startsWith("MIC_SAMPLE ")) {
+    int sec = cmd.substring(11).toInt();
+    sendSerialMicPcm(sec > 0 ? sec : 2);
   } else if (cmd.startsWith("FACE:")) {
     setFaceStateByName(cmd.substring(5));
     setTftMode(TFT_FACE);

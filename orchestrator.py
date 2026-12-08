@@ -264,6 +264,31 @@ def text_to_pcm_16k(text: str) -> bytes:
     return b""
 
 
+_WHISPER_MODEL = None
+
+
+def transcribe_pcm_16k(pcm_bytes: bytes, min_rms: float = 220.0) -> str:
+    """Transcribe 16kHz 16-bit mono PCM with faster-whisper; skips quiet clips."""
+    global _WHISPER_MODEL
+    if not pcm_bytes or len(pcm_bytes) < 3200:
+        return ""
+    arr = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32)
+    rms = float(np.sqrt(np.mean(arr * arr)))
+    if rms < min_rms:
+        return ""
+    try:
+        from faster_whisper import WhisperModel
+        if _WHISPER_MODEL is None:
+            model_name = os.environ.get("WHISPER_MODEL", "tiny.en")
+            _WHISPER_MODEL = WhisperModel(model_name, device="cpu", compute_type="int8")
+        audio_f32 = arr / 32768.0
+        segments, _ = _WHISPER_MODEL.transcribe(audio_f32, beam_size=1, vad_filter=True)
+        return " ".join(seg.text.strip() for seg in segments).strip()
+    except Exception as exc:
+        log.warning("Whisper STT error: %s", exc)
+        return ""
+
+
 def _file_to_pcm_16k(path: str) -> bytes:
     container = av.open(path)
     resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)

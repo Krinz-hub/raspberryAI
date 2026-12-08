@@ -24,6 +24,7 @@ from orchestrator import (
     plan_with_tara_slm,
     run_vision,
     text_to_pcm_16k,
+    transcribe_pcm_16k,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -91,9 +92,10 @@ class MJPEGSource:
 
 
 class SerialSource:
-    """Reads length-prefixed JPEG frames over USB Serial from the ESP32-S3."""
+    """Reads length-prefixed JPEG frames and mic PCM over USB Serial from the ESP32-S3."""
 
     MAGIC = b"\xaa\x55\xaa\x55"
+    MIC_MAGIC = b"\xbb\x66\xbb\x66"
 
     def __init__(self, port: str) -> None:
         self.url = f"serial://{port}"
@@ -106,6 +108,8 @@ class SerialSource:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._fd: int | None = None
         self._write_lock = threading.Lock()
+        self._mic_event = threading.Event()
+        self._mic_pcm: bytes = b""
 
     def start(self) -> None:
         self._loop = asyncio.get_running_loop()
@@ -173,6 +177,15 @@ class SerialSource:
             except OSError:
                 return False
 
+    def record_mic_pcm(self, sec: int = 2) -> bytes:
+        self._mic_pcm = b""
+        self._mic_event.clear()
+        if not self.send_command(f"MIC_SAMPLE {sec}"):
+            return b""
+        if self._mic_event.wait(timeout=sec + 3.0):
+            return self._mic_pcm
+        return b""
+
     def _run_thread(self) -> None:
         while not self._stop_event.is_set():
             fd = None
@@ -216,11 +229,26 @@ class SerialSource:
                     buf.extend(chunk)
                     newest: bytes | None = None
                     while True:
-                        idx = buf.find(self.MAGIC)
-                        if idx == -1:
+                        idx_v = buf.find(self.MAGIC)
+                        idx_m = buf.find(self.MIC_MAGIC)
+                        if idx_v == -1 and idx_m == -1:
                             if len(buf) > 4:
                                 del buf[:-4]
                             break
+                        if idx_m != -1 and (idx_v == -1 or idx_m < idx_v):
+                            if len(buf) < idx_m + 8:
+                                break
+                            length = struct.unpack_from("<I", buf, idx_m + 4)[0]
+                            if length > 400000:
+                                del buf[: idx_m + 4]
+                                continue
+                            if len(buf) < idx_m + 8 + length:
+                                break
+                            self._mic_pcm = bytes(buf[idx_m + 8 : idx_m + 8 + length])
+                            self._mic_event.set()
+                            del buf[: idx_m + 8 + length]
+                            continue
+                        idx = idx_v
                         if len(buf) < idx + 8:
                             break
                         length = struct.unpack_from("<I", buf, idx + 4)[0]
@@ -365,7 +393,8 @@ async def api_stats(request: web.Request) -> web.Response:
     data["stream_url"] = source.url
     data["has_frame"] = source.latest_jpeg is not None
     data["last_event"] = st.get("last_event", "")
-    data["last_model"] = st.get("last_model", "Tara: Idle")
+    data["last_model"] = st.get("last_model", "Jelly: Idle")
+    data["wake_enabled"] = st.get("wake_enabled", False)
     return web.json_response(data)
 
 
@@ -426,14 +455,25 @@ async def api_cmd(request: web.Request) -> web.Response:
     return web.json_response({"ok": ok, "cmd": cmd})
 
 
-async def api_ask(request: web.Request) -> web.Response:
-    body = await request.json()
-    text = str(body.get("text", "")).strip()
-    if not text:
-        return web.json_response({"ok": False, "error": "empty text"}, status=400)
+async def _record_esp_mic(source, sec: int = 2) -> bytes:
+    loop = asyncio.get_running_loop()
+    if isinstance(source, SerialSource):
+        return await loop.run_in_executor(None, source.record_mic_pcm, sec)
+    base = source.url.replace(":81/stream", "")
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=sec + 4)) as session:
+            async with session.get(f"{base}/mic?sec={sec}") as resp:
+                if resp.status == 200:
+                    wav = await resp.read()
+                    return wav[44:] if len(wav) > 44 else b""
+    except Exception:
+        pass
+    return b""
 
-    source = request.app["source"]
-    st = request.app["state"]
+
+async def process_jelly_query(app: web.Application, text: str) -> dict:
+    source = app["source"]
+    st = app["state"]
     st["busy"] = True
     try:
         await _send_esp_cmd(source, "FACE:THINKING")
@@ -456,7 +496,7 @@ async def api_ask(request: web.Request) -> web.Response:
             if source.latest_jpeg:
                 reply, model = await run_vision(source.latest_jpeg, q)
             else:
-                reply, model = "I cannot see a camera frame yet, Dev.", "Tara Vision"
+                reply, model = "I cannot see a camera frame yet, Dev.", "Jelly Vision"
         elif tool == "play_sound":
             preset = str(action.get("preset", "chime")).upper()
             if preset not in ("CHIME", "BEEP", "SIREN", "SCALE"):
@@ -494,16 +534,73 @@ async def api_ask(request: web.Request) -> web.Response:
 
         st["last_model"] = model
         st["last_event"] = reply
-        await _speak_on_esp(request.app, reply)
+        await _speak_on_esp(app, reply)
         if tool == "set_face":
             await _send_esp_cmd(source, f"FACE:{st_name}")
-        else:
+        elif tool != "wake":
             await _send_esp_cmd(source, "FACE:HAPPY")
             await asyncio.sleep(1.5)
             await _send_esp_cmd(source, "FACE:IDLE")
-        return web.json_response({"ok": True, "tool": tool, "model": model, "reply": reply})
+        return {"ok": True, "tool": tool, "model": model, "reply": reply}
     finally:
         st["busy"] = False
+
+
+async def api_ask(request: web.Request) -> web.Response:
+    body = await request.json()
+    text = str(body.get("text", "")).strip()
+    if not text:
+        return web.json_response({"ok": False, "error": "empty text"}, status=400)
+    res = await process_jelly_query(request.app, text)
+    return web.json_response(res)
+
+
+async def api_wake(request: web.Request) -> web.Response:
+    body = await request.json()
+    st = request.app["state"]
+    if "enabled" in body:
+        st["wake_enabled"] = bool(body["enabled"])
+    else:
+        st["wake_enabled"] = not st.get("wake_enabled", False)
+    return web.json_response({"ok": True, "wake_enabled": st["wake_enabled"]})
+
+
+async def esp_wake_loop(app: web.Application) -> None:
+    """Continuously listen to the ESP32 INMP441 mic for the wake word 'Jelly'."""
+    source = app["source"]
+    st = app["state"]
+    loop = asyncio.get_running_loop()
+    wake_re = re.compile(r"\b(jelly|jelli|gelly|jolly)\b", re.IGNORECASE)
+    while True:
+        try:
+            if not st.get("wake_enabled") or st.get("busy"):
+                await asyncio.sleep(0.4)
+                continue
+            pcm = await _record_esp_mic(source, sec=2)
+            if not pcm or not st.get("wake_enabled"):
+                await asyncio.sleep(0.2)
+                continue
+            transcript = await loop.run_in_executor(None, transcribe_pcm_16k, pcm)
+            if not transcript:
+                continue
+            log.info("ESP32 Mic heard: %s", transcript)
+            if wake_re.search(transcript):
+                st["last_event"] = f"Heard: {transcript}"
+                res = await process_jelly_query(app, transcript)
+                if res.get("tool") == "wake":
+                    # Follow up with a 4s command recording from the ESP32 mic
+                    await _send_esp_cmd(source, "FACE:LISTENING")
+                    cmd_pcm = await _record_esp_mic(source, sec=4)
+                    cmd_txt = await loop.run_in_executor(None, transcribe_pcm_16k, cmd_pcm, 150.0)
+                    if cmd_txt:
+                        await process_jelly_query(app, cmd_txt)
+                    else:
+                        await _send_esp_cmd(source, "FACE:IDLE")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.warning("Wake loop error: %s", exc)
+            await asyncio.sleep(1.0)
 
 
 async def presence_loop(app: web.Application) -> None:
@@ -566,17 +663,19 @@ async def offer(request: web.Request) -> web.Response:
 
 async def on_startup(app: web.Application) -> None:
     app["source"].start()
+    app["wake_task"] = asyncio.create_task(esp_wake_loop(app))
     if os.environ.get("ENABLE_PRESENCE_GREET") == "1":
         app["presence_task"] = asyncio.create_task(presence_loop(app))
 
 
 async def on_shutdown(app: web.Application) -> None:
-    if app.get("presence_task"):
-        app["presence_task"].cancel()
-        try:
-            await app["presence_task"]
-        except asyncio.CancelledError:
-            pass
+    for key in ("presence_task", "wake_task"):
+        if app.get(key):
+            app[key].cancel()
+            try:
+                await app[key]
+            except asyncio.CancelledError:
+                pass
     await app["source"].stop()
     await asyncio.gather(*(pc.close() for pc in list(app["pcs"])))
     app["pcs"].clear()
@@ -600,7 +699,12 @@ def main() -> None:
 
     app = web.Application()
     app["pcs"] = set()
-    app["state"] = {"busy": False, "last_event": "", "last_model": "Jelly: Idle"}
+    app["state"] = {
+        "busy": False,
+        "last_event": "",
+        "last_model": "Jelly: Idle",
+        "wake_enabled": os.environ.get("WAKE_WORD", "0") == "1",
+    }
     app["source"] = SerialSource(args.serial) if args.serial else MJPEGSource(args.url)
     app.on_startup.append(on_startup)
     app.on_shutdown.append(on_shutdown)
@@ -611,6 +715,7 @@ def main() -> None:
     app.router.add_get("/api/stats", api_stats)
     app.router.add_post("/api/cmd", api_cmd)
     app.router.add_post("/api/ask", api_ask)
+    app.router.add_post("/api/wake", api_wake)
     app.router.add_post("/offer", offer)
 
     log.info("Starting WebRTC server at http://%s:%d (source=%s)", args.host, args.port, args.url)

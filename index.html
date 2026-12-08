@@ -179,59 +179,21 @@
     $("askInput").addEventListener("keydown", (e) => { if (e.key === "Enter") askAI(); });
 
     let wakeActive = false;
-    let wakeRec = null;
-    let wakeArmedUntil = 0;
 
-    function toggleWake() {
-      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SR) { $("aiReply").textContent = "SpeechRecognition not supported in this browser."; return; }
-      wakeActive = !wakeActive;
-      $("wakeBtn").textContent = wakeActive ? "Wake: Jelly ON" : "Wake: Jelly OFF";
-      $("wakeBtn").className = wakeActive ? "on" : "";
-      if (wakeActive) {
-        startWakeLoop();
-      } else if (wakeRec) {
-        wakeRec.stop();
-        wakeRec = null;
+    async function toggleWake() {
+      try {
+        const r = await fetch("/api/wake", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: !wakeActive }),
+        });
+        const d = await r.json();
+        wakeActive = !!d.wake_enabled;
+        $("wakeBtn").textContent = wakeActive ? "Wake: Jelly ON (ESP Mic)" : "Wake: Jelly OFF";
+        $("wakeBtn").className = wakeActive ? "on" : "";
+      } catch (e) {
+        $("aiReply").textContent = "Wake toggle error: " + e.message;
       }
-    }
-
-    function startWakeLoop() {
-      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SR || !wakeActive) return;
-      wakeRec = new SR();
-      wakeRec.lang = "en-US";
-      wakeRec.continuous = true;
-      wakeRec.interimResults = false;
-      wakeRec.onresult = (ev) => {
-        const res = ev.results[ev.results.length - 1];
-        if (!res || !res.isFinal) return;
-        const txt = res[0].transcript.trim();
-        const low = txt.toLowerCase();
-        const hasWake = /\b(jelly|jelli|gelly|jolly)\b/.test(low);
-        if (hasWake) {
-          const stripped = txt.replace(/^(hey\s+|ok\s+|hi\s+)?\b(jelly|jelli|gelly|jolly)\b[,:\s]*/i, "").trim();
-          $("askInput").value = txt;
-          if (!stripped) {
-            wakeArmedUntil = Date.now() + 10000;
-            askAI("jelly");
-          } else {
-            wakeArmedUntil = 0;
-            askAI(stripped);
-          }
-        } else if (Date.now() < wakeArmedUntil) {
-          wakeArmedUntil = 0;
-          $("askInput").value = txt;
-          askAI(txt);
-        }
-      };
-      wakeRec.onend = () => {
-        if (wakeActive) setTimeout(startWakeLoop, 300);
-      };
-      wakeRec.onerror = () => {
-        if (wakeActive) setTimeout(startWakeLoop, 800);
-      };
-      wakeRec.start();
     }
 
     function startVoice() {
@@ -333,6 +295,11 @@
         }
         if (d.last_model) {
           $("modelBadge").textContent = d.last_model;
+        }
+        if (typeof d.wake_enabled === "boolean") {
+          wakeActive = d.wake_enabled;
+          $("wakeBtn").textContent = wakeActive ? "Wake: Jelly ON (ESP Mic)" : "Wake: Jelly OFF";
+          $("wakeBtn").className = wakeActive ? "on" : "";
         }
       } catch {}
     }
