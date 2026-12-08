@@ -3,33 +3,36 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>resbarry-ai-lab | ESP32-S3 Dashboard</title>
+  <title>resbarry-ai-lab | Multi-Model AI Dashboard</title>
   <style>
     :root { color-scheme: dark; --bg:#0d1015; --card:#151a22; --b:#252c38; --txt:#e6edf3; --mut:#8b949e; --acc:#3b82f6; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; }
     * { box-sizing: border-box; }
-    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--txt); padding:16px; }
-    .wrap { max-width:960px; margin:0 auto; display:grid; gap:12px; }
+    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--txt); padding:14px; }
+    .wrap { max-width:980px; margin:0 auto; display:grid; gap:12px; }
     .bar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; background:var(--card); border:1px solid var(--b); border-radius:10px; padding:10px 14px; }
     .row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
     .badge { font-size:12px; font-weight:600; padding:3px 9px; border-radius:999px; background:#232936; color:var(--mut); }
     .badge.ok { background:rgba(34,197,94,.15); color:var(--ok); }
     .badge.warn { background:rgba(245,158,11,.15); color:var(--warn); }
     .badge.err { background:rgba(239,68,68,.15); color:var(--err); }
-    .grid { display:grid; grid-template-columns:1fr 240px; gap:12px; }
-    @media (max-width:740px) { .grid { grid-template-columns:1fr; } }
+    .grid { display:grid; grid-template-columns:1fr 270px; gap:12px; }
+    @media (max-width:780px) { .grid { grid-template-columns:1fr; } }
     .card { background:var(--card); border:1px solid var(--b); border-radius:10px; overflow:hidden; }
     .video-box { background:#000; aspect-ratio:4/3; display:flex; align-items:center; justify-content:center; }
     video { width:100%; height:100%; object-fit:contain; display:block; }
     .panel { padding:12px; display:flex; flex-direction:column; gap:10px; }
-    .lbl { font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); }
+    .lbl { font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); margin-bottom:5px; }
     .btns { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
-    button { background:#232a36; color:var(--txt); border:1px solid var(--b); border-radius:7px; padding:8px 10px; font-size:13px; font-weight:600; cursor:pointer; }
+    .btns3 { display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; }
+    button { background:#232a36; color:var(--txt); border:1px solid var(--b); border-radius:7px; padding:7px 9px; font-size:12px; font-weight:600; cursor:pointer; }
     button:hover { border-color:var(--acc); }
     button.pri { background:var(--acc); border-color:var(--acc); color:#fff; }
     button.on { background:rgba(34,197,94,.18); border-color:var(--ok); color:var(--ok); }
-    .stat { display:flex; justify-content:space-between; font-size:13px; padding:4px 0; border-bottom:1px solid #1e2430; }
+    input[type=text] { flex:1; min-width:180px; background:#0d1015; color:var(--txt); border:1px solid var(--b); border-radius:7px; padding:8px 10px; font-size:13px; }
+    .stat { display:flex; justify-content:space-between; font-size:12px; padding:3px 0; border-bottom:1px solid #1e2430; }
     .stat:last-child { border-bottom:none; }
     .mut { color:var(--mut); font-size:12px; }
+    .reply { font-size:13px; line-height:1.4; padding:8px 10px; background:#0d1015; border-radius:7px; border:1px solid var(--b); min-height:38px; }
   </style>
 </head>
 <body>
@@ -38,12 +41,22 @@
       <div class="row">
         <strong>resbarry-ai-lab</strong>
         <span id="status" class="badge warn">Connecting...</span>
+        <span id="modelBadge" class="badge">AI: Idle</span>
         <span id="ice" class="mut">ICE: new</span>
       </div>
       <div class="row">
         <button id="snap">Snapshot</button>
         <button id="reconnect" class="pri">Reconnect</button>
       </div>
+    </div>
+
+    <div class="card panel" style="gap:8px;">
+      <div class="row">
+        <input id="askInput" type="text" placeholder="Ask anything or 'What is in my hand?'..." />
+        <button id="voiceBtn" onclick="startVoice()">Voice</button>
+        <button class="pri" onclick="askAI()">Ask AI</button>
+      </div>
+      <div id="aiReply" class="reply mut">Ready. Vision queries route to Vision; chat routes to local SLM.</div>
     </div>
 
     <div class="grid">
@@ -59,33 +72,38 @@
 
       <div class="card panel">
         <div>
-          <div class="lbl" style="margin-bottom:6px;">Speaker</div>
+          <div class="lbl">TFT Display</div>
+          <div class="btns3">
+            <button id="tftFace" class="on" onclick="setTft('TFT_FACE')">Face</button>
+            <button id="tftCam" onclick="setTft('TFT_CAM')">Cam</button>
+            <button id="tftOff" onclick="setTft('TFT_OFF')">OFF</button>
+          </div>
+        </div>
+
+        <div>
+          <div class="lbl">Robot Face Expression</div>
+          <div class="btns3">
+            <button onclick="sendCmd('FACE:IDLE')">Idle</button>
+            <button onclick="sendCmd('FACE:LISTENING')">Listen</button>
+            <button onclick="sendCmd('FACE:THINKING')">Think</button>
+            <button onclick="sendCmd('FACE:SCANNING')">Scan</button>
+            <button onclick="sendCmd('FACE:SPEAKING')">Speak</button>
+            <button onclick="sendCmd('FACE:HAPPY')">Happy</button>
+          </div>
+        </div>
+
+        <div>
+          <div class="lbl">Speaker & Mic</div>
           <div class="btns">
             <button onclick="sendCmd('CHIME')">Chime</button>
             <button onclick="sendCmd('BEEP')">Beep</button>
-            <button onclick="sendCmd('SIREN')">Siren</button>
-            <button onclick="sendCmd('SCALE')">Scale</button>
+            <button id="echoOn" onclick="setEcho(true)">Echo ON</button>
+            <button id="echoOff" class="on" onclick="setEcho(false)">Echo OFF</button>
           </div>
         </div>
 
         <div>
-          <div class="lbl" style="margin-bottom:6px;">Mic 3s Echo</div>
-          <div class="btns">
-            <button id="echoOn" class="on" onclick="setEcho(true)">Echo ON</button>
-            <button id="echoOff" onclick="setEcho(false)">Echo OFF</button>
-          </div>
-        </div>
-
-        <div>
-          <div class="lbl" style="margin-bottom:6px;">TFT Display</div>
-          <div class="btns">
-            <button id="tftOn" onclick="setTft(true)">TFT ON</button>
-            <button id="tftOff" class="on" onclick="setTft(false)">TFT OFF</button>
-          </div>
-        </div>
-
-        <div>
-          <div class="lbl" style="margin-bottom:4px;">System (Pi / Host)</div>
+          <div class="lbl">System (Pi / Host)</div>
           <div class="stat"><span class="mut">CPU Temp</span><span id="temp">--</span></div>
           <div class="stat"><span class="mut">Load (1m)</span><span id="load">--</span></div>
           <div class="stat"><span class="mut">RAM</span><span id="ram">--</span></div>
@@ -117,10 +135,56 @@
       sendCmd(on ? "ECHO_ON" : "ECHO_OFF");
     }
 
-    function setTft(on) {
-      $("tftOn").className = on ? "on" : "";
-      $("tftOff").className = on ? "" : "on";
-      sendCmd(on ? "TFT_ON" : "TFT_OFF");
+    function setTft(mode) {
+      $("tftFace").className = mode === "TFT_FACE" ? "on" : "";
+      $("tftCam").className = mode === "TFT_CAM" ? "on" : "";
+      $("tftOff").className = mode === "TFT_OFF" ? "on" : "";
+      sendCmd(mode);
+    }
+
+    async function askAI(overrideText) {
+      const text = (overrideText !== undefined ? overrideText : $("askInput").value).trim();
+      if (!text) return;
+      $("modelBadge").textContent = "AI: Routing...";
+      $("modelBadge").className = "badge warn";
+      $("aiReply").textContent = "Thinking...";
+      try {
+        const r = await fetch("/api/ask", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({text}) });
+        const d = await r.json();
+        if (d.ok) {
+          $("modelBadge").textContent = d.model;
+          $("modelBadge").className = "badge ok";
+          $("aiReply").textContent = d.reply;
+        } else {
+          $("modelBadge").textContent = "AI: Error";
+          $("modelBadge").className = "badge err";
+          $("aiReply").textContent = d.error || "Request failed";
+        }
+      } catch (e) {
+        $("modelBadge").textContent = "AI: Error";
+        $("modelBadge").className = "badge err";
+        $("aiReply").textContent = e.message;
+      }
+    }
+
+    $("askInput").addEventListener("keydown", (e) => { if (e.key === "Enter") askAI(); });
+
+    function startVoice() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) { $("aiReply").textContent = "SpeechRecognition not supported in this browser; type your prompt."; return; }
+      const rec = new SR();
+      rec.lang = "en-US";
+      $("voiceBtn").textContent = "Listening...";
+      sendCmd("FACE:LISTENING");
+      rec.onresult = (ev) => {
+        const txt = ev.results[0][0].transcript;
+        $("askInput").value = txt;
+        $("voiceBtn").textContent = "Voice";
+        askAI(txt);
+      };
+      rec.onerror = () => { $("voiceBtn").textContent = "Voice"; sendCmd("FACE:IDLE"); };
+      rec.onend = () => { $("voiceBtn").textContent = "Voice"; };
+      rec.start();
     }
 
     $("snap").onclick = () => {

@@ -17,6 +17,8 @@ from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
 from av import VideoFrame
 from PIL import Image
 
+from orchestrator import route_intent, run_slm, run_vision, text_to_pcm_16k
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("esp32-webrtc")
 
@@ -125,6 +127,41 @@ class SerialSource:
                 return False
             try:
                 os.write(self._fd, (cmd.strip() + "\n").encode("ascii"))
+                return True
+            except OSError:
+                return False
+
+    def play_pcm(self, pcm: bytes) -> bool:
+        if not pcm:
+            return False
+        with self._write_lock:
+            if self._fd is None:
+                return False
+            try:
+                os.write(self._fd, b"STOP\n")
+                time.sleep(0.05)
+                os.write(self._fd, b"AUDIO_RAW\n")
+                time.sleep(0.08)
+                t0 = time.monotonic()
+                sent = 0
+                for i in range(0, len(pcm), 512):
+                    chunk = pcm[i : i + 512]
+                    if len(chunk) & 1:
+                        chunk = chunk[:-1]
+                    if not chunk:
+                        continue
+                    pkt = b"\x55\xaa" + struct.pack("<H", len(chunk)) + chunk
+                    view = memoryview(pkt)
+                    while view:
+                        n = os.write(self._fd, view)
+                        view = view[n:]
+                    sent += len(chunk)
+                    target = t0 + sent / 32000.0
+                    now = time.monotonic()
+                    if target > now:
+                        time.sleep(target - now)
+                time.sleep(1.6) # wait for ESP32 AUDIO_RAW idle exit
+                os.write(self._fd, b"STREAM\n")
                 return True
             except OSError:
                 return False
@@ -287,30 +324,96 @@ async def api_stats(request: web.Request) -> web.Response:
     return web.json_response(data)
 
 
-async def api_cmd(request: web.Request) -> web.Response:
-    body = await request.json()
-    cmd = str(body.get("cmd", "")).strip().upper()
-    allowed = {"CHIME", "BEEP", "SIREN", "SCALE", "ECHO_ON", "ECHO_OFF", "TFT_ON", "TFT_OFF"}
-    if cmd not in allowed:
-        return web.json_response({"ok": False, "error": "invalid cmd"}, status=400)
-    source = request.app["source"]
+async def _send_esp_cmd(source, cmd: str) -> bool:
     if isinstance(source, SerialSource):
-        ok = source.send_command(cmd)
-        return web.json_response({"ok": ok, "cmd": cmd})
-    # Fallback to ESP32 HTTP API when running over Wi-Fi URL
+        return source.send_command(cmd)
     base = source.url.replace(":81/stream", "")
     if cmd in ("ECHO_ON", "ECHO_OFF"):
         path = "/echo?on=" + ("1" if cmd == "ECHO_ON" else "0")
-    elif cmd in ("TFT_ON", "TFT_OFF"):
-        path = "/tft?on=" + ("1" if cmd == "TFT_ON" else "0")
+    elif cmd in ("TFT_ON", "TFT_FACE"):
+        path = "/tft?mode=face"
+    elif cmd == "TFT_CAM":
+        path = "/tft?mode=cam"
+    elif cmd == "TFT_OFF":
+        path = "/tft?mode=off"
+    elif cmd.startswith("FACE:"):
+        path = "/face?state=" + cmd.split(":", 1)[1].lower()
     else:
         path = f"/sound?type={cmd.lower()}"
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3)) as session:
             async with session.get(base + path) as resp:
-                return web.json_response({"ok": resp.status == 200, "cmd": cmd})
-    except Exception as exc:
-        return web.json_response({"ok": False, "error": str(exc)}, status=502)
+                return resp.status == 200
+    except Exception:
+        return False
+
+
+async def api_cmd(request: web.Request) -> web.Response:
+    body = await request.json()
+    cmd = str(body.get("cmd", "")).strip().upper()
+    allowed = {
+        "CHIME", "BEEP", "SIREN", "SCALE", "ECHO_ON", "ECHO_OFF",
+        "TFT_ON", "TFT_OFF", "TFT_FACE", "TFT_CAM",
+        "FACE:IDLE", "FACE:LISTENING", "FACE:THINKING", "FACE:SCANNING", "FACE:SPEAKING", "FACE:HAPPY",
+    }
+    if cmd not in allowed:
+        return web.json_response({"ok": False, "error": "invalid cmd"}, status=400)
+    ok = await _send_esp_cmd(request.app["source"], cmd)
+    return web.json_response({"ok": ok, "cmd": cmd})
+
+
+async def api_ask(request: web.Request) -> web.Response:
+    body = await request.json()
+    text = str(body.get("text", "")).strip()
+    if not text:
+        return web.json_response({"ok": False, "error": "empty text"}, status=400)
+
+    source = request.app["source"]
+    intent = route_intent(text)
+    loop = asyncio.get_running_loop()
+
+    if intent == "vision":
+        await _send_esp_cmd(source, "FACE:SCANNING")
+        if source.latest_jpeg:
+            reply, model = await run_vision(source.latest_jpeg, text)
+        else:
+            reply, model = "No camera frame available yet.", "Vision"
+    elif intent == "device":
+        await _send_esp_cmd(source, "FACE:HAPPY")
+        low = text.lower()
+        if "beep" in low:
+            await _send_esp_cmd(source, "BEEP")
+        elif "siren" in low:
+            await _send_esp_cmd(source, "SIREN")
+        elif "tft off" in low or "turn off screen" in low:
+            await _send_esp_cmd(source, "TFT_OFF")
+        elif "tft cam" in low:
+            await _send_esp_cmd(source, "TFT_CAM")
+        else:
+            await _send_esp_cmd(source, "CHIME")
+        reply, model = "Done!", "Device Control"
+    else:
+        await _send_esp_cmd(source, "FACE:THINKING")
+        reply, model = await run_slm(text)
+
+    await _send_esp_cmd(source, "FACE:SPEAKING")
+    pcm = await loop.run_in_executor(None, text_to_pcm_16k, reply)
+    if pcm:
+        if isinstance(source, SerialSource):
+            await loop.run_in_executor(None, source.play_pcm, pcm)
+        else:
+            base = source.url.replace(":81/stream", "")
+            try:
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
+                    await session.post(base + "/play_pcm", data=pcm)
+            except Exception as exc:
+                log.warning("HTTP play_pcm failed: %s", exc)
+
+    await _send_esp_cmd(source, "FACE:HAPPY")
+    await asyncio.sleep(1.5)
+    await _send_esp_cmd(source, "FACE:IDLE")
+
+    return web.json_response({"ok": True, "intent": intent, "model": model, "reply": reply})
 
 
 async def offer(request: web.Request) -> web.Response:
@@ -374,6 +477,7 @@ def main() -> None:
     app.router.add_get("/health", health)
     app.router.add_get("/api/stats", api_stats)
     app.router.add_post("/api/cmd", api_cmd)
+    app.router.add_post("/api/ask", api_ask)
     app.router.add_post("/offer", offer)
 
     log.info("Starting WebRTC server at http://%s:%d (source=%s)", args.host, args.port, args.url)
