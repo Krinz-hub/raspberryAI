@@ -92,6 +92,10 @@ async def plan_with_tara_slm(user_text: str) -> tuple[dict, str]:
                 return {"tool": "set_face", "state": s}, "Jelly Voice (Face)"
     if "sleep" in words:
         return {"tool": "set_face", "state": "sleeping"}, "Jelly Voice (Face)"
+    if "camera off" in low or "turn off camera" in low or "disable camera" in low:
+        return {"tool": "hw_cmd", "cmd": "CAM_OFF"}, "Jelly Voice (Camera)"
+    if "enable camera" in low or "turn on camera" in low:
+        return {"tool": "hw_cmd", "cmd": "CAM_ON"}, "Jelly Voice (Camera)"
     if "recalibrate" in low or "calibrate" in low or "recal" in words:
         return {"tool": "hw_cmd", "cmd": "RECAL"}, "Jelly Voice (Calibrate)"
     if "flip" in words:

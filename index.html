@@ -571,6 +571,7 @@
       </div>
       <div class="row">
         <button id="wakeBtn" onclick="toggleWake()">🎙️ Wake: OFF</button>
+        <button id="camPowerBtn" class="on" onclick="toggleCameraPower()">📷 Cam: ON</button>
         <button class="pri" onclick="capturePhoto()">📸 Snap Photo</button>
         <button id="reconnect">↻ Reconnect</button>
       </div>
@@ -1087,6 +1088,11 @@
           $("echoOff").className = es.echo ? "" : "on";
           if (typeof es.vflip === "boolean") $("camFlipBtn").className = es.vflip ? "on" : "";
           if (typeof es.hmirror === "boolean") $("camMirrorBtn").className = es.hmirror ? "on" : "";
+          if (typeof es.cam === "boolean") {
+            camPowered = es.cam;
+            $("camPowerBtn").textContent = camPowered ? "📷 Cam: ON" : "📷 Cam: OFF";
+            $("camPowerBtn").className = camPowered ? "on" : "danger";
+          }
         }
         if (d.esp_connected === false) {
           setStatus("ESP32 Offline", "err");
@@ -1100,6 +1106,14 @@
     }
 
     let videoEnabled = false;
+    let camPowered = true;
+    async function toggleCameraPower() {
+      camPowered = !camPowered;
+      $("camPowerBtn").textContent = camPowered ? "📷 Cam: ON" : "📷 Cam: OFF";
+      $("camPowerBtn").className = camPowered ? "on" : "danger";
+      if (!camPowered && videoEnabled) await toggleVideoStream();
+      await sendCmd(camPowered ? "CAM_ON" : "CAM_OFF");
+    }
     async function toggleVideoStream() {
       videoEnabled = !videoEnabled;
       $("vidToggleBtn").textContent = videoEnabled ? "⏹ Video ON" : "▶ Video OFF";

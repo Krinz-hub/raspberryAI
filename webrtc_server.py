@@ -135,8 +135,8 @@ class WebSocketSource:
             return False
         try:
             async with self._send_lock:
-                for i in range(0, len(pcm), 2048):
-                    chunk = pcm[i : i + 2048]
+                for i in range(0, len(pcm), 8192):
+                    chunk = pcm[i : i + 8192]
                     if len(chunk) & 1:
                         chunk = chunk[:-1]
                     if chunk:
@@ -210,6 +210,7 @@ class WebSocketSource:
                                 "echo": bool(payload.get("echo", False)),
                                 "vflip": bool(payload.get("vflip", True)),
                                 "hmirror": bool(payload.get("hmirror", False)),
+                                "cam": bool(payload.get("cam", True)),
                                 "cmd": payload.get("cmd", ""),
                             }
                     except Exception:
@@ -590,7 +591,7 @@ async def api_cmd(request: web.Request) -> web.Response:
     allowed = {
         "CHIME", "BEEP", "SIREN", "SCALE", "ECHO_ON", "ECHO_OFF",
         "TFT_ON", "TFT_OFF", "TFT_FACE", "TFT_CAM",
-        "RECAL", "CAM_FLIP", "CAM_MIRROR", "SNAP", "WS_VID_ON", "WS_VID_OFF",
+        "RECAL", "CAM_FLIP", "CAM_MIRROR", "CAM_ON", "CAM_OFF", "SNAP", "WS_VID_ON", "WS_VID_OFF",
         "FACE:IDLE", "FACE:LISTENING", "FACE:THINKING", "FACE:SCANNING",
         "FACE:SPEAKING", "FACE:HAPPY", "FACE:SLEEPY", "FACE:SLEEPING",
         "FACE:RECORDING", "FACE:BLUSH", "FACE:ANGRY", "FACE:BLINK", "FACE:RANDOM",

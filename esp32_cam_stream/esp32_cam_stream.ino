@@ -415,10 +415,71 @@ static String funnelHost =
 static String funnelToken = "jelly-lab-2026";
 static bool wsConnected = false;
 static bool wsVideoEnabled = false;
+static bool cameraEnabled = true;
 static unsigned long lastWsFrameMs = 0;
 static bool serialStreamMode = false;
 static bool camVflip = true;
 static bool camHmirror = false;
+
+#define AUDIO_RING_SIZE 262144
+static uint8_t *audioRing = nullptr;
+static volatile size_t audioHead = 0;
+static volatile size_t audioTail = 0;
+static volatile unsigned long lastAudioRxMs = 0;
+static SemaphoreHandle_t audioRingMutex = nullptr;
+
+void audioRingPush(const uint8_t *data, size_t len) {
+  if (!audioRing || !audioRingMutex || len == 0)
+    return;
+  if (xSemaphoreTake(audioRingMutex, pdMS_TO_TICKS(10)) != pdTRUE)
+    return;
+  for (size_t i = 0; i < len; i++) {
+    size_t next = (audioHead + 1) % AUDIO_RING_SIZE;
+    if (next == audioTail)
+      break;
+    audioRing[audioHead] = data[i];
+    audioHead = next;
+  }
+  lastAudioRxMs = millis();
+  xSemaphoreGive(audioRingMutex);
+}
+
+void audioPlayTask(void *param) {
+  static int16_t pcmChunk[1024];
+  bool playing = false;
+  for (;;) {
+    if (!audioReady || !audioRing || !audioRingMutex) {
+      vTaskDelay(pdMS_TO_TICKS(20));
+      continue;
+    }
+    size_t avail = 0;
+    if (xSemaphoreTake(audioRingMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+      avail = (audioHead >= audioTail)
+                  ? (audioHead - audioTail)
+                  : (AUDIO_RING_SIZE - audioTail + audioHead);
+      if (!playing) {
+        if (avail >= 8192 || (avail >= 512 && millis() - lastAudioRxMs > 120)) {
+          playing = true;
+        }
+      }
+      if (playing && avail >= 2) {
+        size_t toRead = min(avail & ~((size_t)1), (size_t)sizeof(pcmChunk));
+        uint8_t *dst = (uint8_t *)pcmChunk;
+        for (size_t i = 0; i < toRead; i++) {
+          dst[i] = audioRing[audioTail];
+          audioTail = (audioTail + 1) % AUDIO_RING_SIZE;
+        }
+        xSemaphoreGive(audioRingMutex);
+        playMonoPcm(pcmChunk, toRead / 2);
+        continue;
+      } else if (playing && avail < 2) {
+        playing = false;
+      }
+      xSemaphoreGive(audioRingMutex);
+    }
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+}
 static uint8_t jpgScaleForTft = 4;
 
 bool initCameraWithPins(const CamPins &p, framesize_t size, int fbCount,
@@ -823,6 +884,7 @@ void sendWsStatus(const String &lastCmd) {
                 "\",\"echo\":" + (echoMode ? "true" : "false") +
                 ",\"vflip\":" + (camVflip ? "true" : "false") +
                 ",\"hmirror\":" + (camHmirror ? "true" : "false") +
+                ",\"cam\":" + (cameraEnabled ? "true" : "false") +
                 ",\"cmd\":\"" + lastCmd + "\"}";
   webSocket.sendTXT(json);
 }
@@ -863,7 +925,7 @@ void onWsEvent(WStype_t type, uint8_t *payload, size_t length) {
       handleSerialCommand(cmd);
   } else if (type == WStype_BIN) {
     if (length > 2 && payload[0] == 0x55 && payload[1] == 0xAA) {
-      playMonoPcm((const int16_t *)(payload + 2), (length - 2) / 2);
+      audioRingPush(payload + 2, length - 2);
     }
   }
 }
@@ -880,19 +942,7 @@ void startFunnelClient() {
   webSocket.enableHeartbeat(15000, 3000, 2);
 }
 
-void setup() {
-  Serial.setRxBufferSize(8192);
-  Serial.begin(115200);
-  Serial.setTimeout(50);
-  delay(500);
-  Serial.println("\nBooting ESP32-S3 AI Lab Node...");
-
-  initTFT();
-  faceState = FACE_THINKING;
-  connectWiFi();
-
-  Serial.printf("PSRAM found=%d size=%u\n", psramFound(),
-                (unsigned)ESP.getPsramSize());
+bool initBestCamera() {
   bool camOk = false;
   if (psramFound()) {
     camOk =
@@ -913,8 +963,28 @@ void setup() {
   if (!camOk) {
     Serial.println("FATAL: Camera init failed on all pinouts");
   }
+  return camOk;
+}
 
+void setup() {
+  Serial.setRxBufferSize(8192);
+  Serial.begin(115200);
+  Serial.setTimeout(50);
+  delay(500);
+  Serial.println("\nBooting ESP32-S3 AI Lab Node...");
+
+  initTFT();
+  faceState = FACE_THINKING;
+  connectWiFi();
+
+  Serial.printf("PSRAM found=%d size=%u\n", psramFound(),
+                (unsigned)ESP.getPsramSize());
+  cameraEnabled = initBestCamera();
+
+  audioRing = (uint8_t *)ps_malloc(AUDIO_RING_SIZE);
+  audioRingMutex = xSemaphoreCreateMutex();
   initAudio();
+  xTaskCreatePinnedToCore(audioPlayTask, "audioPlay", 4096, nullptr, 2, nullptr, 1);
   faceState = FACE_IDLE;
 
   server.on("/", []() {
@@ -1148,8 +1218,18 @@ void handleSerialCommand(const String &cmd) {
       s->set_framesize(s, FRAMESIZE_VGA);
       s->set_quality(s, 10);
     }
+  } else if (cmd == "CAM_OFF") {
+    cameraEnabled = false;
+    wsVideoEnabled = false;
+    if (tftMode == TFT_CAM)
+      setTftMode(TFT_FACE);
+    esp_camera_deinit();
+  } else if (cmd == "CAM_ON") {
+    if (!cameraEnabled) {
+      cameraEnabled = initBestCamera();
+    }
   } else if (cmd == "SNAP") {
-    if (wsConnected) {
+    if (wsConnected && cameraEnabled) {
       camera_fb_t *fb = esp_camera_fb_get();
       if (fb) {
         if (fb->len <= 65536) {
@@ -1282,7 +1362,7 @@ void loop() {
   bool needHttp = streamClient && streamClient.connected();
   bool needTftCam = (tftReady && tftMode == TFT_CAM);
   bool needWsFrame = wsConnected && wsVideoEnabled && (millis() - lastWsFrameMs >= 100);
-  if (needHttp || serialStreamMode || needTftCam || needWsFrame) {
+  if (cameraEnabled && (needHttp || serialStreamMode || needTftCam || needWsFrame)) {
     camera_fb_t *fb = esp_camera_fb_get();
     if (fb) {
       if (needTftCam && fb->len <= 65536) {
