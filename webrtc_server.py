@@ -92,6 +92,99 @@ class MJPEGSource:
                 await asyncio.sleep(2)
 
 
+class WebSocketSource:
+    """Receives JPEG frames & mic PCM from an ESP32-S3 over Tailscale Funnel WSS (/ws/esp)."""
+
+    MIC_MAGIC = b"\xbb\x66\xbb\x66"
+
+    def __init__(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
+        self.url = "wss://tailscale-funnel/ws/esp"
+        self.latest_jpeg: bytes | None = None
+        self.frame_seq = 0
+        self.cond = asyncio.Condition()
+        self.ws: web.WebSocketResponse | None = None
+        self._loop = loop
+        self._mic_event = asyncio.Event()
+        self._mic_pcm: bytes = b""
+
+    def start(self) -> None:
+        self._loop = asyncio.get_running_loop()
+
+    async def stop(self) -> None:
+        if self.ws and not self.ws.closed:
+            await self.ws.close()
+
+    async def send_command_async(self, cmd: str) -> bool:
+        if self.ws and not self.ws.closed:
+            try:
+                await self.ws.send_str(cmd.strip())
+                return True
+            except Exception:
+                return False
+        return False
+
+    async def play_pcm_async(self, pcm: bytes) -> bool:
+        if not pcm or not self.ws or self.ws.closed:
+            return False
+        try:
+            for i in range(0, len(pcm), 2048):
+                chunk = pcm[i : i + 2048]
+                if len(chunk) & 1:
+                    chunk = chunk[:-1]
+                if chunk:
+                    await self.ws.send_bytes(b"\x55\xaa" + chunk)
+            return True
+        except Exception:
+            return False
+
+    async def record_mic_pcm_async(self, sec: int = 2) -> bytes:
+        if not self.ws or self.ws.closed:
+            return b""
+        self._mic_pcm = b""
+        self._mic_event.clear()
+        await self.send_command_async(f"MIC_SAMPLE {sec}")
+        try:
+            await asyncio.wait_for(self._mic_event.wait(), timeout=sec + 4.0)
+            return self._mic_pcm
+        except asyncio.TimeoutError:
+            return b""
+
+    async def handle_ws(self, request: web.Request) -> web.WebSocketResponse:
+        expected = os.environ.get("ESP_WS_TOKEN", "jelly-lab-2026")
+        if expected and request.query.get("token", "") != expected:
+            return web.Response(status=401, text="Unauthorized")
+
+        ws = web.WebSocketResponse(max_msg_size=512 * 1024, heartbeat=20)
+        await ws.prepare(request)
+        if self.ws and not self.ws.closed:
+            await self.ws.close()
+        self.ws = ws
+        peer = request.headers.get("X-Forwarded-For", request.remote)
+        log.info("ESP32 connected over WSS from %s", peer)
+
+        try:
+            async for msg in ws:
+                if msg.type == aiohttp.WSMsgType.BINARY:
+                    data = msg.data
+                    if data.startswith(self.MIC_MAGIC) and len(data) > 8:
+                        self._mic_pcm = data[8:]
+                        self._mic_event.set()
+                    elif data.startswith(b"\xff\xd8"):
+                        async with self.cond:
+                            self.latest_jpeg = data
+                            self.frame_seq += 1
+                            self.cond.notify_all()
+                elif msg.type == aiohttp.WSMsgType.TEXT:
+                    log.info("ESP32 WS msg: %s", msg.data)
+                elif msg.type == aiohttp.WSMsgType.ERROR:
+                    log.warning("ESP32 WS error: %s", ws.exception())
+        finally:
+            if self.ws is ws:
+                self.ws = None
+            log.info("ESP32 WSS disconnected")
+        return ws
+
+
 class SerialSource:
     """Reads length-prefixed JPEG frames and mic PCM over USB Serial from the ESP32-S3."""
 
@@ -400,6 +493,8 @@ async def api_stats(request: web.Request) -> web.Response:
 
 
 async def _send_esp_cmd(source, cmd: str) -> bool:
+    if isinstance(source, WebSocketSource):
+        return await source.send_command_async(cmd)
     if isinstance(source, SerialSource):
         return source.send_command(cmd)
     base = source.url.replace(":81/stream", "")
@@ -429,7 +524,9 @@ async def _speak_on_esp(app: web.Application, text: str) -> None:
     await _send_esp_cmd(source, "FACE:SPEAKING")
     pcm = await loop.run_in_executor(None, text_to_pcm_16k, text)
     if pcm:
-        if isinstance(source, SerialSource):
+        if isinstance(source, WebSocketSource):
+            await source.play_pcm_async(pcm)
+        elif isinstance(source, SerialSource):
             await loop.run_in_executor(None, source.play_pcm, pcm)
         else:
             base = source.url.replace(":81/stream", "")
@@ -458,6 +555,8 @@ async def api_cmd(request: web.Request) -> web.Response:
 
 async def _record_esp_mic(source, sec: int = 2) -> bytes:
     loop = asyncio.get_running_loop()
+    if isinstance(source, WebSocketSource):
+        return await source.record_mic_pcm_async(sec)
     if isinstance(source, SerialSource):
         return await loop.run_in_executor(None, source.record_mic_pcm, sec)
     base = source.url.replace(":81/stream", "")
@@ -559,7 +658,7 @@ async def api_ask(request: web.Request) -> web.Response:
 async def api_photo(request: web.Request) -> web.Response:
     source = request.app["source"]
     jpeg = None
-    if not isinstance(source, SerialSource):
+    if isinstance(source, MJPEGSource):
         base = source.url.replace(":81/stream", "")
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=4)) as session:
@@ -732,6 +831,12 @@ def main() -> None:
         default=os.environ.get("ESP32_SERIAL_PORT", ""),
         help="ESP32 USB serial port (e.g. /dev/cu.usbmodem101) for low-latency streaming",
     )
+    parser.add_argument(
+        "--ws",
+        action="store_true",
+        default=os.environ.get("ESP32_WS_MODE", "0") == "1",
+        help="Accept ESP32-S3 connection over Tailscale Funnel WSS (/ws/esp)",
+    )
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args()
@@ -744,13 +849,20 @@ def main() -> None:
         "last_model": "Jelly: Idle",
         "wake_enabled": os.environ.get("WAKE_WORD", "0") == "1",
     }
-    app["source"] = SerialSource(args.serial) if args.serial else MJPEGSource(args.url)
+    ws_source = WebSocketSource()
+    if args.serial:
+        app["source"] = SerialSource(args.serial)
+    elif args.ws:
+        app["source"] = ws_source
+    else:
+        app["source"] = MJPEGSource(args.url)
     app.on_startup.append(on_startup)
     app.on_shutdown.append(on_shutdown)
 
     app.router.add_get("/", index)
     app.router.add_get("/health", health)
     app.router.add_get("/stream.mjpg", mjpeg_stream)
+    app.router.add_get("/ws/esp", ws_source.handle_ws)
     app.router.add_get("/api/stats", api_stats)
     app.router.add_post("/api/cmd", api_cmd)
     app.router.add_post("/api/ask", api_ask)

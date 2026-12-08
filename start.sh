@@ -25,16 +25,15 @@ HOST="${HOST:-0.0.0.0}"
 PORT="${PORT:-8080}"
 
 if [ -n "$PORT_DEV" ]; then
-  echo "Starting lightweight dashboard on http://$HOST:$PORT (serial: $PORT_DEV)"
+  echo "Starting Jelly Portal on http://$HOST:$PORT (serial: $PORT_DEV)"
   if command -v open >/dev/null 2>&1; then
     (sleep 2 && open "http://127.0.0.1:$PORT" >/dev/null 2>&1 || true) &
   fi
   exec .venv/bin/python webrtc_server.py --serial "$PORT_DEV" --host "$HOST" --port "$PORT"
+elif [ -n "${ESP32_STREAM_URL:-}" ]; then
+  echo "Starting Jelly Portal on http://$HOST:$PORT (url: $ESP32_STREAM_URL)"
+  exec .venv/bin/python webrtc_server.py --url "$ESP32_STREAM_URL" --host "$HOST" --port "$PORT"
 else
-  STREAM_URL="${ESP32_STREAM_URL:-http://10.42.0.74:81/stream}"
-  echo "No USB serial device found; starting dashboard on http://$HOST:$PORT (url: $STREAM_URL)"
-  if command -v open >/dev/null 2>&1; then
-    (sleep 2 && open "http://127.0.0.1:$PORT" >/dev/null 2>&1 || true) &
-  fi
-  exec .venv/bin/python webrtc_server.py --url "$STREAM_URL" --host "$HOST" --port "$PORT"
+  echo "No USB serial device found; starting Jelly Portal in Tailscale Funnel WSS mode on http://$HOST:$PORT (/ws/esp)"
+  exec .venv/bin/python webrtc_server.py --ws --host "$HOST" --port "$PORT"
 fi
