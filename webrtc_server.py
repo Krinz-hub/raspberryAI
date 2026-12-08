@@ -542,7 +542,8 @@ async def offer(request: web.Request) -> web.Response:
 
 async def on_startup(app: web.Application) -> None:
     app["source"].start()
-    app["presence_task"] = asyncio.create_task(presence_loop(app))
+    if os.environ.get("ENABLE_PRESENCE_GREET") == "1":
+        app["presence_task"] = asyncio.create_task(presence_loop(app))
 
 
 async def on_shutdown(app: web.Application) -> None:
