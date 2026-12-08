@@ -89,107 +89,148 @@ bool tftOutput(int16_t x, int16_t y, uint16_t w, uint16_t h, uint16_t* bitmap) {
   return true;
 }
 
+void drawThickLine(GFXcanvas16& c, int x0, int y0, int x1, int y1, uint16_t col, int thickness = 5) {
+  int half = thickness / 2;
+  for (int dy = -half; dy <= half; dy++) {
+    c.drawLine(x0, y0 + dy, x1, y1 + dy, col);
+  }
+}
+
+void drawThickW(GFXcanvas16& c, int cx, int cy, uint16_t col) {
+  // Bold 'W' cat-smile
+  drawThickLine(c, cx - 18, cy - 3, cx - 9, cy + 7, col, 4);
+  drawThickLine(c, cx - 9, cy + 7, cx, cy - 2, col, 4);
+  drawThickLine(c, cx, cy - 2, cx + 9, cy + 7, col, 4);
+  drawThickLine(c, cx + 9, cy + 7, cx + 18, cy - 3, col, 4);
+}
+
+void drawStarSparkle(GFXcanvas16& c, int cx, int cy, int r, uint16_t col) {
+  c.fillRect(cx - r, cy - 1, r * 2 + 1, 3, col);
+  c.fillRect(cx - 1, cy - r, 3, r * 2 + 1, col);
+  c.fillCircle(cx, cy, 2, ST77XX_WHITE);
+}
+
 void drawCuteFace(uint32_t tick) {
   if (!faceCanvas) return;
   GFXcanvas16& c = *faceCanvas;
   c.fillScreen(ST77XX_BLACK);
 
+  static const uint16_t RAINBOW[] = {
+    0x07FF, // Neon Cyan
+    0xF81F, // Hot Magenta
+    0xFFE0, // Sunny Gold
+    0x07E0, // Electric Lime
+    0xFD20, // Tangerine
+    0xB39F  // Lavender
+  };
+
   FaceState st = faceState;
-  unsigned long idleElapsed = millis() - lastActivityMs;
-  bool idleRandomBlush = false;
-  bool idleWink = false;
+  uint8_t idleMood = 0; // 0=curious, 1=blush+W, 2=starry, 3=wink+tongue, 4=crazy rainbow, 5=happy
   if (st == FACE_IDLE) {
-    if (idleElapsed >= 60000UL) st = FACE_SLEEPING;
-    else if (idleElapsed >= 40000UL) st = FACE_SLEEPY;
-    else {
-      // Lively random idle mood every ~4.5s (100 ticks)
-      uint32_t moodSlot = (tick / 100) % 5;
-      if (moodSlot == 2 && (tick % 100) < 45) idleRandomBlush = true;
-      else if (moodSlot == 4 && (tick % 100) < 25) idleWink = true;
+    // Stay awake & cycle lively random moods every ~3.5s
+    uint32_t slot = tick / 75;
+    idleMood = (uint8_t)((slot * 5 + 1) % 6);
+  }
+
+  uint16_t eyeCol = 0x07FF;
+  if (st == FACE_LISTENING) eyeCol = 0x07E0;
+  else if (st == FACE_SCANNING) eyeCol = 0xFFE0;
+  else if (st == FACE_THINKING) eyeCol = 0x7D7C;
+  else if (st == FACE_HAPPY || idleMood == 5) eyeCol = 0xF81F;
+  else if (st == FACE_BLUSH || idleMood == 1) eyeCol = 0xFA2D; // warm coral-pink
+  else if (st == FACE_ANGRY) eyeCol = 0xF800;
+  else if (st == FACE_SLEEPY || st == FACE_SLEEPING) eyeCol = 0x5AEB;
+  else if (st == FACE_RECORDING) eyeCol = 0xFFFF;
+  else if (idleMood == 2) eyeCol = 0xFFE0; // starry gold
+  else if (idleMood == 3) eyeCol = 0x07EC; // mint-lime
+  else if (idleMood == 4) eyeCol = RAINBOW[(tick / 4) % 6]; // crazy rainbow!
+
+  int lx = 30, rx = 98, ey = 26, ew = 32, eh = 38;
+  int lookX = 0, lookY = 0;
+  if (st == FACE_THINKING) {
+    lookX = (int)(sinf(tick * 0.3f) * 9.0f);
+    lookY = -5;
+  } else if (st == FACE_IDLE) {
+    if (idleMood == 4) {
+      // Crazy fast orbit glance
+      lookX = (int)(cosf(tick * 0.45f) * 8.0f);
+      lookY = (int)(sinf(tick * 0.45f) * 6.0f);
+    } else {
+      uint32_t phase = (tick / 28) % 6;
+      if (phase == 1) { lookX = -7; lookY = -3; }
+      else if (phase == 2) { lookX = 7; lookY = 2; }
+      else if (phase == 4) { lookX = -5; lookY = 4; }
+      else if (phase == 5) { lookX = 6; lookY = -4; }
     }
   }
 
-  uint16_t eyeCol = ST77XX_CYAN;
-  if (st == FACE_LISTENING) eyeCol = ST77XX_GREEN;
-  else if (st == FACE_SCANNING) eyeCol = ST77XX_YELLOW;
-  else if (st == FACE_THINKING) eyeCol = 0x7D7C;
-  else if (st == FACE_HAPPY) eyeCol = ST77XX_MAGENTA;
-  else if (st == FACE_BLUSH || idleRandomBlush) eyeCol = 0xF81F; // warm pink/magenta
-  else if (st == FACE_ANGRY) eyeCol = ST77XX_RED;
-  else if (st == FACE_SLEEPY || st == FACE_SLEEPING) eyeCol = 0x5AEB;
-  else if (st == FACE_RECORDING) eyeCol = ST77XX_WHITE;
-
-  int lx = 34, rx = 98, ey = 32, ew = 28, eh = 34;
-  int lookX = 0, lookY = 0;
-  if (st == FACE_THINKING) {
-    lookX = (int)(sinf(tick * 0.25f) * 8.0f);
-    lookY = -4;
-  } else if (st == FACE_IDLE) {
-    uint32_t phase = (tick / 35) % 6;
-    if (phase == 1) { lookX = -6; lookY = -2; }
-    else if (phase == 2) { lookX = 6; lookY = 1; }
-    else if (phase == 4) { lookX = -4; lookY = 3; }
-    else if (phase == 5) { lookX = 5; lookY = -3; }
-  }
-
-  bool blinking = (st == FACE_IDLE || st == FACE_SPEAKING || st == FACE_RECORDING || st == FACE_BLUSH) && ((tick % 65) > 61);
+  bool blinking = (st == FACE_IDLE || st == FACE_SPEAKING || st == FACE_RECORDING || st == FACE_BLUSH) && ((tick % 58) > 54);
+  bool doWink = (st == FACE_IDLE && idleMood == 3 && (tick % 35) < 22);
 
   if (st == FACE_SLEEPING) {
-    c.fillRoundRect(lx, ey + 18, ew, 4, 2, eyeCol);
-    c.fillRoundRect(rx, ey + 18, ew, 4, 2, eyeCol);
+    c.fillRoundRect(lx, ey + 20, ew, 6, 3, eyeCol);
+    c.fillRoundRect(rx, ey + 20, ew, 6, 3, eyeCol);
     int zOff = (tick / 3) % 18;
     c.setTextColor(eyeCol);
     c.setTextSize(1);
-    c.setCursor(124, 26 - zOff);
+    c.setCursor(124, 24 - zOff);
     c.print("z");
-    c.setCursor(134, 18 - ((zOff + 6) % 18));
+    c.setCursor(135, 16 - ((zOff + 6) % 18));
     c.print("Z");
-  } else if (st == FACE_HAPPY) {
-    for (int t = 0; t < 4; t++) {
-      c.drawLine(lx, ey + 18 + t, lx + ew / 2, ey + 4 + t, eyeCol);
-      c.drawLine(lx + ew / 2, ey + 4 + t, lx + ew, ey + 18 + t, eyeCol);
-      c.drawLine(rx, ey + 18 + t, rx + ew / 2, ey + 4 + t, eyeCol);
-      c.drawLine(rx + ew / 2, ey + 4 + t, rx + ew, ey + 18 + t, eyeCol);
-    }
+  } else if (st == FACE_HAPPY || (st == FACE_IDLE && idleMood == 5)) {
+    // Thick bold ^ ^ happy arches
+    drawThickLine(c, lx, ey + 24, lx + ew / 2, ey + 5, eyeCol, 6);
+    drawThickLine(c, lx + ew / 2, ey + 5, lx + ew, ey + 24, eyeCol, 6);
+    drawThickLine(c, rx, ey + 24, rx + ew / 2, ey + 5, eyeCol, 6);
+    drawThickLine(c, rx + ew / 2, ey + 5, rx + ew, ey + 24, eyeCol, 6);
   } else if (st == FACE_ANGRY) {
-    // Fierce angled eyes + angry brows
-    int shake = ((tick / 3) % 2 == 0) ? 1 : -1;
-    c.fillRoundRect(lx + shake, ey + 8, ew, 22, 6, ST77XX_RED);
-    c.fillRoundRect(rx + shake, ey + 8, ew, 22, 6, ST77XX_RED);
-    // Slanted black mask across top of eyes for angry brow
-    c.fillTriangle(lx - 2, ey, lx + ew + 4, ey, lx + ew + 4, ey + 16, ST77XX_BLACK);
-    c.fillTriangle(rx - 4, ey, rx + ew + 2, ey, rx - 4, ey + 16, ST77XX_BLACK);
-    for (int t = 0; t < 3; t++) {
-      c.drawLine(lx - 2, ey + t, lx + ew + 2, ey + 13 + t, ST77XX_RED);
-      c.drawLine(rx - 2, ey + 13 + t, rx + ew + 2, ey + t, ST77XX_RED);
-    }
+    int shake = ((tick / 2) % 2 == 0) ? 2 : -2;
+    c.fillRoundRect(lx + shake, ey + 10, ew, 24, 7, 0xF800);
+    c.fillRoundRect(rx + shake, ey + 10, ew, 24, 7, 0xF800);
+    c.fillTriangle(lx - 3, ey, lx + ew + 5, ey, lx + ew + 5, ey + 18, ST77XX_BLACK);
+    c.fillTriangle(rx - 5, ey, rx + ew + 3, ey, rx - 5, ey + 18, ST77XX_BLACK);
+    drawThickLine(c, lx - 2, ey + 2, lx + ew + 3, ey + 16, 0xFD20, 5);
+    drawThickLine(c, rx - 3, ey + 16, rx + ew + 2, ey + 2, 0xFD20, 5);
   } else if (blinking) {
-    c.fillRoundRect(lx + lookX, ey + eh / 2 - 2, ew, 5, 2, eyeCol);
-    c.fillRoundRect(rx + lookX, ey + eh / 2 - 2, ew, 5, 2, eyeCol);
+    c.fillRoundRect(lx + lookX, ey + eh / 2 - 3, ew, 6, 3, eyeCol);
+    c.fillRoundRect(rx + lookX, ey + eh / 2 - 3, ew, 6, 3, eyeCol);
   } else {
     int curH = eh;
-    if (st == FACE_LISTENING) curH = 38;
-    else if (st == FACE_SCANNING) curH = 24;
+    if (st == FACE_LISTENING) curH = 42;
+    else if (st == FACE_SCANNING) curH = 26;
     else if (st == FACE_SLEEPY) curH = 14;
     int curY = ey + (eh - curH) / 2 + lookY;
-    c.fillRoundRect(lx + lookX, curY, ew, curH, 8, eyeCol);
-    if (idleWink) {
-      c.fillRoundRect(rx + lookX, ey + eh / 2 - 2, ew, 5, 2, eyeCol);
+
+    c.fillRoundRect(lx + lookX, curY, ew, curH, 10, eyeCol);
+    if (doWink) {
+      // Thick happy wink >
+      drawThickLine(c, rx, ey + 14, rx + ew, ey + 22, eyeCol, 5);
+      drawThickLine(c, rx, ey + 30, rx + ew, ey + 22, eyeCol, 5);
     } else {
-      c.fillRoundRect(rx + lookX, curY, ew, curH, 8, eyeCol);
+      c.fillRoundRect(rx + lookX, curY, ew, curH, 10, eyeCol);
     }
+
     if (curH >= 20) {
-      c.fillCircle(lx + lookX + 8, curY + 8, 3, ST77XX_WHITE);
-      if (!idleWink) c.fillCircle(rx + lookX + 8, curY + 8, 3, ST77XX_WHITE);
+      if (st == FACE_IDLE && idleMood == 2) {
+        drawStarSparkle(c, lx + lookX + ew / 2, curY + curH / 2, 7, ST77XX_WHITE);
+        drawStarSparkle(c, rx + lookX + ew / 2, curY + curH / 2, 7, ST77XX_WHITE);
+      } else {
+        c.fillCircle(lx + lookX + 9, curY + 10, 4, ST77XX_WHITE);
+        c.fillCircle(lx + lookX + 20, curY + 24, 2, ST77XX_WHITE);
+        if (!doWink) {
+          c.fillCircle(rx + lookX + 9, curY + 10, 4, ST77XX_WHITE);
+          c.fillCircle(rx + lookX + 20, curY + 24, 2, ST77XX_WHITE);
+        }
+      }
     }
   }
 
-  // Cute rosy blush cheeks for FACE_BLUSH or random idle blush
-  if (st == FACE_BLUSH || idleRandomBlush) {
-    uint16_t cheekCol = 0xF98C; // soft rose pink
-    int pulse = ((tick / 6) % 2);
-    c.fillRoundRect(20, 70, 18, 9 + pulse, 4, cheekCol);
-    c.fillRoundRect(122, 70, 18, 9 + pulse, 4, cheekCol);
+  // Thick rosy blush cheeks for BLUSH, HAPPY, or random idle blush/wink
+  if (st == FACE_BLUSH || st == FACE_HAPPY || (st == FACE_IDLE && (idleMood == 1 || idleMood == 5))) {
+    uint16_t cheekCol = 0xF98C;
+    int pulse = ((tick / 5) % 2) * 2;
+    c.fillRoundRect(12, 70, 22, 10 + pulse, 5, cheekCol);
+    c.fillRoundRect(126, 70, 22, 10 + pulse, 5, cheekCol);
   }
 
   // Recording indicator
@@ -203,46 +244,51 @@ void drawCuteFace(uint32_t tick) {
     c.print("REC");
   }
 
-  // Mouth / status indicator at bottom
+  // Thick, expressive mouth at bottom
   int mx = 80, my = 96;
   if (st == FACE_SPEAKING) {
-    int openH = 6 + (int)(fabsf(sinf(tick * 0.6f)) * 16.0f);
-    c.fillRoundRect(mx - 18, my - openH / 2, 36, openH, 6, eyeCol);
+    int openH = 8 + (int)(fabsf(sinf(tick * 0.6f)) * 18.0f);
+    c.fillRoundRect(mx - 20, my - openH / 2, 40, openH, 8, eyeCol);
+    c.fillRoundRect(mx - 10, my, 20, max(3, openH / 3), 3, 0xF98C);
   } else if (st == FACE_LISTENING) {
     for (int b = -3; b <= 3; b++) {
-      int bh = 6 + (int)(fabsf(sinf(tick * 0.45f + b * 0.8f)) * 16.0f);
-      c.fillRoundRect(mx + b * 10 - 3, my - bh / 2, 6, bh, 2, eyeCol);
+      int bh = 8 + (int)(fabsf(sinf(tick * 0.45f + b * 0.8f)) * 18.0f);
+      c.fillRoundRect(mx + b * 11 - 3, my - bh / 2, 7, bh, 3, RAINBOW[(b + 3) % 6]);
     }
   } else if (st == FACE_THINKING) {
     for (int d = -1; d <= 1; d++) {
-      int dy = (int)(sinf(tick * 0.4f + d * 1.1f) * 5.0f);
-      c.fillCircle(mx + d * 16, my + dy, 4, eyeCol);
+      int dy = (int)(sinf(tick * 0.4f + d * 1.1f) * 6.0f);
+      c.fillCircle(mx + d * 18, my + dy, 5, eyeCol);
     }
   } else if (st == FACE_SCANNING) {
     int scanY = 12 + ((tick * 6) % 100);
-    c.drawFastHLine(16, scanY, 128, ST77XX_YELLOW);
-    c.drawFastHLine(16, scanY + 1, 128, ST77XX_YELLOW);
-    c.fillRoundRect(mx - 20, my, 40, 4, 2, eyeCol);
+    c.fillRect(14, scanY, 132, 3, 0xFFE0);
+    c.fillRoundRect(mx - 22, my, 44, 5, 2, eyeCol);
   } else if (st == FACE_ANGRY) {
-    // Angry zig/frown mouth
-    c.fillRoundRect(mx - 16, my, 32, 6, 3, ST77XX_RED);
-    c.fillRect(mx - 16, my + 4, 32, 4, ST77XX_BLACK);
-  } else if (st == FACE_BLUSH || idleRandomBlush) {
-    // Cute 'w' cat-smile
-    c.fillCircle(mx - 6, my, 5, eyeCol);
-    c.fillCircle(mx + 6, my, 5, eyeCol);
-    c.fillRect(mx - 12, my - 6, 24, 6, ST77XX_BLACK);
+    drawThickLine(c, mx - 18, my + 4, mx - 6, my - 4, 0xF800, 5);
+    drawThickLine(c, mx - 6, my - 4, mx + 6, my + 4, 0xF800, 5);
+    drawThickLine(c, mx + 6, my + 4, mx + 18, my - 4, 0xF800, 5);
+  } else if (st == FACE_BLUSH || (st == FACE_IDLE && idleMood == 1)) {
+    drawThickW(c, mx, my, eyeCol);
+  } else if (st == FACE_IDLE && idleMood == 3) {
+    // Playful smile + cute pink tongue
+    c.fillRoundRect(mx - 18, my - 4, 36, 10, 5, eyeCol);
+    c.fillRoundRect(mx + 2, my + 2, 12, 14, 6, 0xF98C);
+  } else if (st == FACE_IDLE && idleMood == 4) {
+    // Crazy wide 'O' / grin
+    int r = 7 + (int)(fabsf(sinf(tick * 0.35f)) * 5.0f);
+    c.fillCircle(mx, my, r, eyeCol);
+    c.fillCircle(mx, my, max(2, r - 4), ST77XX_BLACK);
   } else if (st == FACE_SLEEPY) {
-    int yawnR = 4 + (int)(fabsf(sinf(tick * 0.12f)) * 4.0f);
+    int yawnR = 5 + (int)(fabsf(sinf(tick * 0.12f)) * 4.0f);
     c.fillCircle(mx, my, yawnR, eyeCol);
   } else if (st == FACE_SLEEPING) {
-    c.fillRoundRect(mx - 8, my, 16, 3, 1, eyeCol);
-  } else if (st == FACE_HAPPY) {
-    c.fillRoundRect(mx - 18, my - 4, 36, 12, 6, eyeCol);
-    c.fillRect(mx - 18, my - 6, 36, 7, ST77XX_BLACK);
+    c.fillRoundRect(mx - 10, my, 20, 4, 2, eyeCol);
+  } else if (st == FACE_HAPPY || (st == FACE_IDLE && idleMood == 5)) {
+    c.fillRoundRect(mx - 22, my - 4, 44, 16, 8, eyeCol);
+    c.fillRect(mx - 22, my - 7, 44, 8, ST77XX_BLACK);
   } else {
-    c.fillRoundRect(mx - 14 + (lookX / 2), my, 28, 8, 4, eyeCol);
-    c.fillRect(mx - 14 + (lookX / 2), my - 2, 28, 5, ST77XX_BLACK);
+    drawThickW(c, mx + (lookX / 2), my, eyeCol);
   }
 
   tft.startWrite();
