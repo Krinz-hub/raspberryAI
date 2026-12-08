@@ -944,7 +944,7 @@ void setup() {
   streamServer.begin();
 
   prefs.begin("jelly", false);
-  funnelHost = prefs.getString("funnel_host", "");
+  funnelHost = prefs.getString("funnel_host", "raspberrypi-1.tailc8c1f6.ts.net");
   funnelToken = prefs.getString("funnel_tok", "jelly-lab-2026");
   startFunnelClient();
   Serial.println("HTTP servers ready (port 80 and 81).");
