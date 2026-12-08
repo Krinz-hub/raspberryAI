@@ -320,6 +320,42 @@ def text_to_pcm_16k(text: str) -> bytes:
     return b""
 
 
+def speak_local_pi(text: str) -> bool:
+    """Play TTS audio directly on Raspberry Pi's default/Bluetooth speaker."""
+    if not text:
+        return False
+    say_bin = shutil.which("say")
+    if say_bin:
+        try:
+            subprocess.run([say_bin, text], check=True, timeout=30)
+            return True
+        except Exception as exc:
+            log.warning("local say TTS failed: %s", exc)
+            return False
+
+    espeak_bin = shutil.which("espeak-ng") or shutil.which("espeak")
+    if not espeak_bin:
+        log.warning("espeak-ng not found for local Pi TTS")
+        return False
+
+    wav_path = os.path.join(tempfile.gettempdir(), f"jelly_pi_{os.getpid()}_{int(time.time()*1000)}.wav")
+    try:
+        subprocess.run([espeak_bin, "-s", "160", "-w", wav_path, text], check=True, timeout=15)
+        for player in ("paplay", "pw-play", "aplay"):
+            pbin = shutil.which(player)
+            if pbin:
+                subprocess.run([pbin, wav_path], check=True, timeout=30)
+                return True
+        subprocess.run([espeak_bin, "-s", "160", text], check=True, timeout=30)
+        return True
+    except Exception as exc:
+        log.warning("local Pi TTS playback failed: %s", exc)
+        return False
+    finally:
+        if os.path.exists(wav_path):
+            os.unlink(wav_path)
+
+
 _WHISPER_MODEL = None
 
 

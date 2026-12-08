@@ -24,6 +24,7 @@ from orchestrator import (
     detect_person_in_frame,
     plan_with_tara_slm,
     run_vision,
+    speak_local_pi,
     text_to_pcm_16k,
     transcribe_pcm_16k,
 )
@@ -569,6 +570,14 @@ async def _speak_on_esp(app: web.Application, text: str) -> None:
     source = app["source"]
     loop = asyncio.get_running_loop()
     await _send_esp_cmd(source, "FACE:SPEAKING")
+    if os.environ.get("AUDIO_OUT", "pi").lower() != "esp":
+        log.info("Speaking locally on Pi/Bluetooth: %s", text[:80])
+        await loop.run_in_executor(None, speak_local_pi, text)
+        await _send_esp_cmd(source, "FACE:HAPPY")
+        await asyncio.sleep(0.8)
+        await _send_esp_cmd(source, "FACE:IDLE")
+        return
+
     pcm = await loop.run_in_executor(None, text_to_pcm_16k, text)
     if pcm:
         log.info("Speaking %d bytes PCM on ESP32: %s", len(pcm), text[:80])
@@ -709,6 +718,8 @@ async def process_jelly_query(app: web.Application, text: str) -> dict:
         if tool == "set_face":
             await _send_esp_cmd(source, f"FACE:{st_name}")
         await _speak_on_esp(app, reply)
+        if tool == "set_face":
+            await _send_esp_cmd(source, f"FACE:{st_name}")
         return {"ok": True, "tool": tool, "model": model, "reply": reply}
     finally:
         st["busy"] = False

@@ -13,7 +13,7 @@ OS_NAME="$(uname -s)"
 echo "==> [1/4] Checking system dependencies ($OS_NAME)..."
 if [ "$OS_NAME" = "Linux" ] && command -v apt-get >/dev/null 2>&1; then
   MISSING_PKGS=()
-  for pkg in python3 python3-venv python3-pip curl ffmpeg espeak-ng; do
+  for pkg in python3 python3-venv python3-pip curl ffmpeg espeak-ng pulseaudio-utils; do
     if ! dpkg -s "$pkg" >/dev/null 2>&1; then
       MISSING_PKGS+=("$pkg")
     fi
@@ -114,6 +114,7 @@ Environment=ESP_WS_TOKEN=$ESP_WS_TOKEN
 Environment=WAKE_WORD=$WAKE_WORD
 Environment=USE_OLLAMA=1
 Environment=SLM_MODEL=$OLLAMA_MODEL
+Environment=AUDIO_OUT=pi
 ExecStart=$REPO_DIR/start.sh
 Restart=always
 RestartSec=3
