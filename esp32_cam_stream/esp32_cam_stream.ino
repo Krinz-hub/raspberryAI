@@ -79,6 +79,7 @@ static uint8_t *tftJpgBuf = nullptr;
 static uint16_t *tftRgbBuf = nullptr;
 static size_t tftJpgLen = 0;
 static SemaphoreHandle_t tftMutex = nullptr;
+static TaskHandle_t tftTaskHandle = nullptr;
 static volatile bool tftHasNewFrame = false;
 
 bool tftOutput(int16_t x, int16_t y, uint16_t w, uint16_t h, uint16_t *bitmap) {
@@ -347,28 +348,35 @@ void tftTask(void *param) {
       vTaskDelay(pdMS_TO_TICKS(45));
       continue;
     }
-    if (tftMode == TFT_CAM && tftHasNewFrame &&
-        xSemaphoreTake(tftMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
-      size_t len = tftJpgLen;
-      if (len > 0 && len <= 65536) {
-        if (!localBuf)
-          localBuf = (uint8_t *)ps_malloc(65536);
-        if (localBuf) {
-          memcpy(localBuf, tftJpgBuf, len);
-          tftHasNewFrame = false;
-          xSemaphoreGive(tftMutex);
-          if (TJpgDec.drawJpg(0, 0, localBuf, len) == JDR_OK) {
-            tft.startWrite();
-            tft.setAddrWindow(0, 4, TFT_IMG_W, TFT_IMG_H);
-            tftSPI.writeBytes((const uint8_t *)tftRgbBuf,
-                              TFT_IMG_W * TFT_IMG_H * 2);
-            tft.endWrite();
+    if (tftMode == TFT_CAM) {
+      if (tftHasNewFrame &&
+          xSemaphoreTake(tftMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+        size_t len = tftJpgLen;
+        if (len > 0 && len <= 65536) {
+          if (!localBuf) {
+            localBuf = (uint8_t *)heap_caps_malloc(
+                65536, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            if (!localBuf)
+              localBuf = (uint8_t *)ps_malloc(65536);
           }
-          vTaskDelay(1);
-          continue;
+          if (localBuf) {
+            memcpy(localBuf, tftJpgBuf, len);
+            tftHasNewFrame = false;
+            xSemaphoreGive(tftMutex);
+            if (TJpgDec.drawJpg(0, 0, localBuf, len) == JDR_OK) {
+              tft.startWrite();
+              tft.setAddrWindow(0, 4, TFT_IMG_W, TFT_IMG_H);
+              tftSPI.writeBytes((const uint8_t *)tftRgbBuf,
+                                TFT_IMG_W * TFT_IMG_H * 2);
+              tft.endWrite();
+            }
+            continue;
+          }
         }
+        xSemaphoreGive(tftMutex);
       }
-      xSemaphoreGive(tftMutex);
+      ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(15));
+      continue;
     }
     vTaskDelay(pdMS_TO_TICKS(10));
   }
@@ -625,22 +633,28 @@ void setTftMode(TftMode mode) {
   tftMode = mode;
   sensor_t *s = esp_camera_sensor_get();
   if (mode == TFT_CAM) {
-    if (s)
-      s->set_framesize(s, FRAMESIZE_QVGA);
-    jpgScaleForTft = 2;
-    TJpgDec.setJpgScale(2);
+    if (s) {
+      s->set_framesize(s, FRAMESIZE_QQVGA);
+      s->set_quality(s, 14);
+    }
+    jpgScaleForTft = 1;
+    TJpgDec.setJpgScale(1);
     tft.fillScreen(ST77XX_BLACK);
     tft.enableDisplay(true);
   } else if (mode == TFT_OFF) {
-    if (s)
+    if (s) {
       s->set_framesize(s, FRAMESIZE_VGA);
+      s->set_quality(s, 10);
+    }
     jpgScaleForTft = 4;
     TJpgDec.setJpgScale(4);
     tft.fillScreen(ST77XX_BLACK);
     tft.enableDisplay(false);
   } else {
-    if (s)
+    if (s) {
       s->set_framesize(s, FRAMESIZE_VGA);
+      s->set_quality(s, 10);
+    }
     jpgScaleForTft = 4;
     TJpgDec.setJpgScale(4);
     tft.enableDisplay(true);
@@ -692,7 +706,11 @@ void initTFT() {
   TJpgDec.setCallback(tftOutput);
 
   faceCanvas = new GFXcanvas16(TFT_W, TFT_H);
-  tftJpgBuf = (uint8_t *)ps_malloc(65536);
+  tftJpgBuf = (uint8_t *)heap_caps_malloc(
+      65536, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!tftJpgBuf) {
+    tftJpgBuf = (uint8_t *)ps_malloc(65536);
+  }
   tftRgbBuf =
       (uint16_t *)heap_caps_malloc(TFT_IMG_W * TFT_IMG_H * sizeof(uint16_t),
                                    MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
@@ -707,7 +725,8 @@ void initTFT() {
     tftMode = TFT_FACE;
     faceState = FACE_IDLE;
     tft.enableDisplay(true);
-    xTaskCreatePinnedToCore(tftTask, "tftTask", 8192, nullptr, 1, nullptr, 0);
+    xTaskCreatePinnedToCore(tftTask, "tftTask", 8192, nullptr, 2,
+                            &tftTaskHandle, 0);
   }
   Serial.println("OceanLabz ST7735 128x160 TFT ready (FACE mode)");
 }
@@ -1197,6 +1216,16 @@ void loop() {
   if (needHttp || serialStreamMode || needTftCam || needWsFrame) {
     camera_fb_t *fb = esp_camera_fb_get();
     if (fb) {
+      if (needTftCam && fb->len <= 65536) {
+        if (xSemaphoreTake(tftMutex, 0) == pdTRUE) {
+          memcpy(tftJpgBuf, fb->buf, fb->len);
+          tftJpgLen = fb->len;
+          tftHasNewFrame = true;
+          xSemaphoreGive(tftMutex);
+          if (tftTaskHandle)
+            xTaskNotifyGive(tftTaskHandle);
+        }
+      }
       if (needHttp) {
         sendHttpFrame(streamClient, fb);
       }
@@ -1208,14 +1237,6 @@ void loop() {
         webSocket.loop();
         webSocket.sendBIN(fb->buf, fb->len);
         webSocket.loop();
-      }
-      if (needTftCam && !tftHasNewFrame && fb->len <= 65536) {
-        if (xSemaphoreTake(tftMutex, 0) == pdTRUE) {
-          memcpy(tftJpgBuf, fb->buf, fb->len);
-          tftJpgLen = fb->len;
-          tftHasNewFrame = true;
-          xSemaphoreGive(tftMutex);
-        }
       }
       esp_camera_fb_return(fb);
     }
