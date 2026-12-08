@@ -18,16 +18,23 @@ fi
 
 PORT_DEV="${ESP32_SERIAL_PORT:-}"
 if [ -z "$PORT_DEV" ]; then
-  PORT_DEV="$(ls /dev/cu.usbmodem* 2>/dev/null | head -n 1 || true)"
+  PORT_DEV="$(ls /dev/cu.usbmodem* /dev/ttyACM* /dev/ttyUSB* 2>/dev/null | head -n 1 || true)"
 fi
 
+HOST="${HOST:-0.0.0.0}"
+PORT="${PORT:-8080}"
+
 if [ -n "$PORT_DEV" ]; then
-  echo "Starting WebRTC bridge on USB serial: $PORT_DEV"
-  (sleep 2 && open "http://127.0.0.1:8080" >/dev/null 2>&1 || true) &
-  exec .venv/bin/python webrtc_server.py --serial "$PORT_DEV" --host 127.0.0.1 --port 8080
+  echo "Starting lightweight dashboard on http://$HOST:$PORT (serial: $PORT_DEV)"
+  if command -v open >/dev/null 2>&1; then
+    (sleep 2 && open "http://127.0.0.1:$PORT" >/dev/null 2>&1 || true) &
+  fi
+  exec .venv/bin/python webrtc_server.py --serial "$PORT_DEV" --host "$HOST" --port "$PORT"
 else
   STREAM_URL="${ESP32_STREAM_URL:-http://10.42.0.74:81/stream}"
-  echo "No /dev/cu.usbmodem* found; starting WebRTC bridge with URL: $STREAM_URL"
-  (sleep 2 && open "http://127.0.0.1:8080" >/dev/null 2>&1 || true) &
-  exec .venv/bin/python webrtc_server.py --url "$STREAM_URL" --host 127.0.0.1 --port 8080
+  echo "No USB serial device found; starting dashboard on http://$HOST:$PORT (url: $STREAM_URL)"
+  if command -v open >/dev/null 2>&1; then
+    (sleep 2 && open "http://127.0.0.1:$PORT" >/dev/null 2>&1 || true) &
+  fi
+  exec .venv/bin/python webrtc_server.py --url "$STREAM_URL" --host "$HOST" --port "$PORT"
 fi

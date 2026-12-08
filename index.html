@@ -3,195 +3,150 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ESP32-S3 Camera WebRTC Stream</title>
+  <title>resbarry-ai-lab | ESP32-S3 Dashboard</title>
   <style>
-    :root {
-      color-scheme: dark;
-      --bg: #0f1115;
-      --card: #171a21;
-      --border: #262b36;
-      --text: #e6edf3;
-      --muted: #8b949e;
-      --accent: #3b82f6;
-      --ok: #22c55e;
-      --warn: #f59e0b;
-      --err: #ef4444;
-    }
+    :root { color-scheme: dark; --bg:#0d1015; --card:#151a22; --b:#252c38; --txt:#e6edf3; --mut:#8b949e; --acc:#3b82f6; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; }
     * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      min-height: 100vh;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 24px;
-    }
-    .card {
-      width: 100%;
-      max-width: 860px;
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      overflow: hidden;
-      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
-    }
-    .header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 14px 18px;
-      border-bottom: 1px solid var(--border);
-      gap: 12px;
-      flex-wrap: wrap;
-    }
-    .title {
-      font-size: 15px;
-      font-weight: 600;
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-    .badge {
-      font-size: 12px;
-      font-weight: 600;
-      padding: 3px 9px;
-      border-radius: 999px;
-      background: #232834;
-      color: var(--muted);
-    }
-    .badge.ok { background: rgba(34, 197, 94, 0.15); color: var(--ok); }
-    .badge.warn { background: rgba(245, 158, 11, 0.15); color: var(--warn); }
-    .badge.err { background: rgba(239, 68, 68, 0.15); color: var(--err); }
-    .controls {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-    button {
-      background: var(--accent);
-      color: #fff;
-      border: none;
-      border-radius: 8px;
-      padding: 7px 14px;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    button:hover { opacity: 0.9; }
-    .video-wrap {
-      background: #000;
-      aspect-ratio: 16 / 9;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      position: relative;
-    }
-    video {
-      width: 100%;
-      height: 100%;
-      object-fit: contain;
-      display: block;
-    }
-    .footer {
-      padding: 10px 18px;
-      border-top: 1px solid var(--border);
-      font-size: 12px;
-      color: var(--muted);
-      display: flex;
-      justify-content: space-between;
-      gap: 12px;
-      flex-wrap: wrap;
-    }
+    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--txt); padding:16px; }
+    .wrap { max-width:960px; margin:0 auto; display:grid; gap:12px; }
+    .bar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; background:var(--card); border:1px solid var(--b); border-radius:10px; padding:10px 14px; }
+    .row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+    .badge { font-size:12px; font-weight:600; padding:3px 9px; border-radius:999px; background:#232936; color:var(--mut); }
+    .badge.ok { background:rgba(34,197,94,.15); color:var(--ok); }
+    .badge.warn { background:rgba(245,158,11,.15); color:var(--warn); }
+    .badge.err { background:rgba(239,68,68,.15); color:var(--err); }
+    .grid { display:grid; grid-template-columns:1fr 240px; gap:12px; }
+    @media (max-width:740px) { .grid { grid-template-columns:1fr; } }
+    .card { background:var(--card); border:1px solid var(--b); border-radius:10px; overflow:hidden; }
+    .video-box { background:#000; aspect-ratio:4/3; display:flex; align-items:center; justify-content:center; }
+    video { width:100%; height:100%; object-fit:contain; display:block; }
+    .panel { padding:12px; display:flex; flex-direction:column; gap:10px; }
+    .lbl { font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); }
+    .btns { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+    button { background:#232a36; color:var(--txt); border:1px solid var(--b); border-radius:7px; padding:8px 10px; font-size:13px; font-weight:600; cursor:pointer; }
+    button:hover { border-color:var(--acc); }
+    button.pri { background:var(--acc); border-color:var(--acc); color:#fff; }
+    button.on { background:rgba(34,197,94,.18); border-color:var(--ok); color:var(--ok); }
+    .stat { display:flex; justify-content:space-between; font-size:13px; padding:4px 0; border-bottom:1px solid #1e2430; }
+    .stat:last-child { border-bottom:none; }
+    .mut { color:var(--mut); font-size:12px; }
   </style>
 </head>
 <body>
-  <div class="card">
-    <div class="header">
-      <div class="title">
-        <span>ESP32-S3 Camera (WebRTC)</span>
+  <div class="wrap">
+    <div class="bar">
+      <div class="row">
+        <strong>resbarry-ai-lab</strong>
         <span id="status" class="badge warn">Connecting...</span>
+        <span id="ice" class="mut">ICE: new</span>
       </div>
-      <div class="controls">
-        <button id="reconnect">Reconnect</button>
+      <div class="row">
+        <button id="snap">Snapshot</button>
+        <button id="reconnect" class="pri">Reconnect</button>
       </div>
     </div>
-    <div class="video-wrap">
-      <video id="video" autoplay playsinline muted></video>
-    </div>
-    <div class="footer">
-      <span id="stats">Waiting for video frames...</span>
-      <span id="ice">ICE: new</span>
+
+    <div class="grid">
+      <div class="card">
+        <div class="video-box">
+          <video id="video" autoplay playsinline muted></video>
+        </div>
+        <div class="bar" style="border:none;border-top:1px solid var(--b);border-radius:0;">
+          <span id="vstats" class="mut">Waiting for video...</span>
+          <span id="src" class="mut"></span>
+        </div>
+      </div>
+
+      <div class="card panel">
+        <div>
+          <div class="lbl" style="margin-bottom:6px;">Speaker</div>
+          <div class="btns">
+            <button onclick="sendCmd('CHIME')">Chime</button>
+            <button onclick="sendCmd('BEEP')">Beep</button>
+            <button onclick="sendCmd('SIREN')">Siren</button>
+            <button onclick="sendCmd('SCALE')">Scale</button>
+          </div>
+        </div>
+
+        <div>
+          <div class="lbl" style="margin-bottom:6px;">Mic 3s Echo</div>
+          <div class="btns">
+            <button id="echoOn" class="on" onclick="setEcho(true)">Echo ON</button>
+            <button id="echoOff" onclick="setEcho(false)">Echo OFF</button>
+          </div>
+        </div>
+
+        <div>
+          <div class="lbl" style="margin-bottom:4px;">System (Pi / Host)</div>
+          <div class="stat"><span class="mut">CPU Temp</span><span id="temp">--</span></div>
+          <div class="stat"><span class="mut">Load (1m)</span><span id="load">--</span></div>
+          <div class="stat"><span class="mut">RAM</span><span id="ram">--</span></div>
+          <div class="stat"><span class="mut">Frames</span><span id="fseq">0</span></div>
+        </div>
+        <div id="cmdMsg" class="mut"></div>
+      </div>
     </div>
   </div>
 
   <script>
-    const videoEl = document.getElementById("video");
-    const statusEl = document.getElementById("status");
-    const statsEl = document.getElementById("stats");
-    const iceEl = document.getElementById("ice");
-    const reconnectBtn = document.getElementById("reconnect");
+    const $ = (id) => document.getElementById(id);
+    let pc = null, statsTimer = null;
 
-    let pc = null;
-    let statsTimer = null;
+    function setStatus(t, c) { $("status").textContent = t; $("status").className = "badge " + c; }
 
-    function setStatus(text, cls) {
-      statusEl.textContent = text;
-      statusEl.className = "badge " + cls;
+    async function sendCmd(cmd) {
+      $("cmdMsg").textContent = "Sending " + cmd + "...";
+      try {
+        const r = await fetch("/api/cmd", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({cmd}) });
+        const d = await r.json();
+        $("cmdMsg").textContent = d.ok ? "Sent: " + cmd : "Failed: " + (d.error || "err");
+      } catch (e) { $("cmdMsg").textContent = "Error: " + e.message; }
     }
+
+    function setEcho(on) {
+      $("echoOn").className = on ? "on" : "";
+      $("echoOff").className = on ? "" : "on";
+      sendCmd(on ? "ECHO_ON" : "ECHO_OFF");
+    }
+
+    $("snap").onclick = () => {
+      const v = $("video");
+      if (!v.videoWidth) return;
+      const c = document.createElement("canvas");
+      c.width = v.videoWidth; c.height = v.videoHeight;
+      c.getContext("2d").drawImage(v, 0, 0);
+      const a = document.createElement("a");
+      a.download = "esp32-" + Date.now() + ".jpg";
+      a.href = c.toDataURL("image/jpeg", 0.9);
+      a.click();
+    };
 
     async function startWebRTC() {
       if (statsTimer) clearInterval(statsTimer);
-      if (pc) {
-        pc.close();
-        pc = null;
-      }
-
+      if (pc) pc.close();
       setStatus("Connecting...", "warn");
       pc = new RTCPeerConnection();
       pc.addTransceiver("video", { direction: "recvonly" });
 
-      pc.ontrack = (event) => {
-        if (event.receiver && "playoutDelayHint" in event.receiver) {
-          event.receiver.playoutDelayHint = 0;
-        }
-        if (event.streams && event.streams[0]) {
-          videoEl.srcObject = event.streams[0];
-        } else {
-          const stream = new MediaStream([event.track]);
-          videoEl.srcObject = stream;
-        }
+      pc.ontrack = (e) => {
+        if (e.receiver && "playoutDelayHint" in e.receiver) e.receiver.playoutDelayHint = 0;
+        $("video").srcObject = (e.streams && e.streams[0]) || new MediaStream([e.track]);
         setStatus("Live (WebRTC)", "ok");
       };
-
       pc.oniceconnectionstatechange = () => {
-        iceEl.textContent = "ICE: " + pc.iceConnectionState;
-        if (pc.iceConnectionState === "failed" || pc.iceConnectionState === "disconnected") {
-          setStatus(pc.iceConnectionState, "err");
-        }
+        $("ice").textContent = "ICE: " + pc.iceConnectionState;
+        if (pc.iceConnectionState === "failed" || pc.iceConnectionState === "disconnected") setStatus(pc.iceConnectionState, "err");
       };
 
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
-
       const resp = await fetch("/offer", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sdp: pc.localDescription.sdp,
-          type: pc.localDescription.type,
-        }),
+        body: JSON.stringify({ sdp: pc.localDescription.sdp, type: pc.localDescription.type }),
       });
-
-      if (!resp.ok) {
-        setStatus("Offer failed (" + resp.status + ")", "err");
-        return;
-      }
-
-      const answer = await resp.json();
-      await pc.setRemoteDescription(answer);
+      if (!resp.ok) { setStatus("Offer failed", "err"); return; }
+      await pc.setRemoteDescription(await resp.json());
 
       statsTimer = setInterval(async () => {
         if (!pc) return;
@@ -200,23 +155,27 @@
           if (r.type === "inbound-rtp" && r.kind === "video") {
             const fps = r.framesPerSecond ? r.framesPerSecond.toFixed(1) : "?";
             const res = r.frameWidth && r.frameHeight ? `${r.frameWidth}x${r.frameHeight}` : "waiting";
-            statsEl.textContent = `Resolution: ${res} | FPS: ${fps} | Frames: ${r.framesDecoded || 0}`;
+            $("vstats").textContent = `${res} • ${fps} FPS • ${r.framesDecoded || 0} frames`;
           }
         });
       }, 1000);
     }
 
-    reconnectBtn.addEventListener("click", () => {
-      startWebRTC().catch((err) => {
-        console.error(err);
-        setStatus("Error", "err");
-      });
-    });
+    async function pollPiStats() {
+      try {
+        const d = await (await fetch("/api/stats")).json();
+        $("temp").textContent = d.temp_c !== null ? d.temp_c + " °C" : "N/A";
+        $("load").textContent = d.load_1m !== null ? d.load_1m : "N/A";
+        $("ram").textContent = d.mem_total_mb ? `${d.mem_used_mb}/${d.mem_total_mb} MB` : "N/A";
+        $("fseq").textContent = d.frame_seq;
+        $("src").textContent = d.stream_url || "";
+      } catch {}
+    }
 
-    startWebRTC().catch((err) => {
-      console.error(err);
-      setStatus("Error", "err");
-    });
+    $("reconnect").onclick = () => startWebRTC().catch(() => setStatus("Error", "err"));
+    startWebRTC().catch(() => setStatus("Error", "err"));
+    pollPiStats();
+    setInterval(pollPiStats, 3000);
   </script>
 </body>
 </html>

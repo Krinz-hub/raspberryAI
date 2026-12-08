@@ -95,6 +95,8 @@ class SerialSource:
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._fd: int | None = None
+        self._write_lock = threading.Lock()
 
     def start(self) -> None:
         self._loop = asyncio.get_running_loop()
@@ -117,12 +119,23 @@ class SerialSource:
         if self._loop and self._loop.is_running():
             asyncio.run_coroutine_threadsafe(_notify(), self._loop)
 
+    def send_command(self, cmd: str) -> bool:
+        with self._write_lock:
+            if self._fd is None:
+                return False
+            try:
+                os.write(self._fd, (cmd.strip() + "\n").encode("ascii"))
+                return True
+            except OSError:
+                return False
+
     def _run_thread(self) -> None:
         while not self._stop_event.is_set():
             fd = None
             try:
                 log.info("Opening ESP32 USB serial stream: %s", self.port)
                 fd = os.open(self.port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+                self._fd = fd
                 attrs = termios.tcgetattr(fd)
                 attrs[4] = termios.B115200
                 attrs[5] = termios.B115200
@@ -173,6 +186,7 @@ class SerialSource:
                 log.warning("Serial stream error (%s); retrying in 1s...", exc)
                 time.sleep(1)
             finally:
+                self._fd = None
                 if fd is not None:
                     try:
                         os.write(fd, b"STOP\n")
@@ -227,7 +241,7 @@ async def index(request: web.Request) -> web.Response:
 
 
 async def health(request: web.Request) -> web.Response:
-    source: MJPEGSource = request.app["source"]
+    source = request.app["source"]
     return web.json_response(
         {
             "stream_url": source.url,
@@ -235,6 +249,63 @@ async def health(request: web.Request) -> web.Response:
             "frame_seq": source.frame_seq,
         }
     )
+
+
+def _read_pi_stats() -> dict:
+    stats: dict = {"temp_c": None, "load_1m": None, "mem_used_mb": None, "mem_total_mb": None}
+    try:
+        with open("/sys/class/thermal/thermal_zone0/temp", "r") as f:
+            stats["temp_c"] = round(int(f.read().strip()) / 1000.0, 1)
+    except OSError:
+        pass
+    try:
+        stats["load_1m"] = round(os.getloadavg()[0], 2)
+    except OSError:
+        pass
+    try:
+        mem = {}
+        with open("/proc/meminfo", "r") as f:
+            for line in f:
+                k, v = line.split(":", 1)
+                mem[k] = int(v.strip().split()[0])
+        total_kb = mem.get("MemTotal", 0)
+        avail_kb = mem.get("MemAvailable", mem.get("MemFree", 0))
+        if total_kb:
+            stats["mem_total_mb"] = round(total_kb / 1024)
+            stats["mem_used_mb"] = round((total_kb - avail_kb) / 1024)
+    except OSError:
+        pass
+    return stats
+
+
+async def api_stats(request: web.Request) -> web.Response:
+    source = request.app["source"]
+    data = _read_pi_stats()
+    data["frame_seq"] = source.frame_seq
+    data["stream_url"] = source.url
+    data["has_frame"] = source.latest_jpeg is not None
+    return web.json_response(data)
+
+
+async def api_cmd(request: web.Request) -> web.Response:
+    body = await request.json()
+    cmd = str(body.get("cmd", "")).strip().upper()
+    allowed = {"CHIME", "BEEP", "SIREN", "SCALE", "ECHO_ON", "ECHO_OFF"}
+    if cmd not in allowed:
+        return web.json_response({"ok": False, "error": "invalid cmd"}, status=400)
+    source = request.app["source"]
+    if isinstance(source, SerialSource):
+        ok = source.send_command(cmd)
+        return web.json_response({"ok": ok, "cmd": cmd})
+    # Fallback to ESP32 HTTP API when running over Wi-Fi URL
+    base = source.url.replace(":81/stream", "")
+    path = "/echo?on=1" if cmd == "ECHO_ON" else "/echo?on=0" if cmd == "ECHO_OFF" else f"/sound?type={cmd.lower()}"
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3)) as session:
+            async with session.get(base + path) as resp:
+                return web.json_response({"ok": resp.status == 200, "cmd": cmd})
+    except Exception as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=502)
 
 
 async def offer(request: web.Request) -> web.Response:
@@ -284,7 +355,7 @@ def main() -> None:
         default=os.environ.get("ESP32_SERIAL_PORT", ""),
         help="ESP32 USB serial port (e.g. /dev/cu.usbmodem101) for low-latency streaming",
     )
-    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args()
 
@@ -296,6 +367,8 @@ def main() -> None:
 
     app.router.add_get("/", index)
     app.router.add_get("/health", health)
+    app.router.add_get("/api/stats", api_stats)
+    app.router.add_post("/api/cmd", api_cmd)
     app.router.add_post("/offer", offer)
 
     log.info("Starting WebRTC server at http://%s:%d (source=%s)", args.host, args.port, args.url)
