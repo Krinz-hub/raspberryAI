@@ -456,10 +456,23 @@ void initAudio() {
 void setTftMode(TftMode mode) {
   if (!tftReady) return;
   tftMode = mode;
-  if (mode == TFT_OFF) {
+  sensor_t* s = esp_camera_sensor_get();
+  if (mode == TFT_CAM) {
+    if (s) s->set_framesize(s, FRAMESIZE_QVGA);
+    jpgScaleForTft = 2;
+    TJpgDec.setJpgScale(2);
+    tft.fillScreen(ST77XX_BLACK);
+    tft.enableDisplay(true);
+  } else if (mode == TFT_OFF) {
+    if (s) s->set_framesize(s, FRAMESIZE_VGA);
+    jpgScaleForTft = 4;
+    TJpgDec.setJpgScale(4);
     tft.fillScreen(ST77XX_BLACK);
     tft.enableDisplay(false);
   } else {
+    if (s) s->set_framesize(s, FRAMESIZE_VGA);
+    jpgScaleForTft = 4;
+    TJpgDec.setJpgScale(4);
     tft.enableDisplay(true);
   }
 }
