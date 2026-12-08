@@ -573,6 +573,8 @@ bool recordMicPcm(int16_t *outBuf, size_t sampleCount) {
       outBuf[idx++] = (int16_t)s32;
       dcSum += s32;
     }
+    if (wsConnected)
+      webSocket.loop();
   }
   xSemaphoreGive(micMutex);
 
@@ -1134,8 +1136,18 @@ void handleSerialCommand(const String &cmd) {
       s->set_hmirror(s, camHmirror ? 1 : 0);
   } else if (cmd == "WS_VID_ON") {
     wsVideoEnabled = true;
+    sensor_t *s = esp_camera_sensor_get();
+    if (s && tftMode != TFT_CAM) {
+      s->set_framesize(s, FRAMESIZE_QVGA);
+      s->set_quality(s, 18);
+    }
   } else if (cmd == "WS_VID_OFF") {
     wsVideoEnabled = false;
+    sensor_t *s = esp_camera_sensor_get();
+    if (s && tftMode != TFT_CAM) {
+      s->set_framesize(s, FRAMESIZE_VGA);
+      s->set_quality(s, 10);
+    }
   } else if (cmd == "SNAP") {
     if (wsConnected) {
       camera_fb_t *fb = esp_camera_fb_get();
@@ -1269,7 +1281,7 @@ void loop() {
 
   bool needHttp = streamClient && streamClient.connected();
   bool needTftCam = (tftReady && tftMode == TFT_CAM);
-  bool needWsFrame = wsConnected && wsVideoEnabled && (millis() - lastWsFrameMs >= 125);
+  bool needWsFrame = wsConnected && wsVideoEnabled && (millis() - lastWsFrameMs >= 100);
   if (needHttp || serialStreamMode || needTftCam || needWsFrame) {
     camera_fb_t *fb = esp_camera_fb_get();
     if (fb) {

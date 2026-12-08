@@ -297,13 +297,29 @@ def text_to_pcm_16k(text: str) -> bytes:
             if os.path.exists(wav_path):
                 os.unlink(wav_path)
 
+    espeak_bin = shutil.which("espeak-ng") or shutil.which("espeak")
+    if espeak_bin:
+        wav_path = os.path.join(tempfile.gettempdir(), f"tara_{os.getpid()}_{int(time.time()*1000)}.wav")
+        try:
+            subprocess.run(
+                [espeak_bin, "-s", "160", "-w", wav_path, text],
+                check=True,
+                timeout=15,
+            )
+            return _file_to_pcm_16k(wav_path)
+        except Exception as exc:
+            log.warning("espeak TTS failed: %s", exc)
+        finally:
+            if os.path.exists(wav_path):
+                os.unlink(wav_path)
+
     return b""
 
 
 _WHISPER_MODEL = None
 
 
-def transcribe_pcm_16k(pcm_bytes: bytes, min_rms: float = 220.0) -> str:
+def transcribe_pcm_16k(pcm_bytes: bytes, min_rms: float = 60.0) -> str:
     """Transcribe 16kHz 16-bit mono PCM with faster-whisper; skips quiet clips."""
     global _WHISPER_MODEL
     if not pcm_bytes or len(pcm_bytes) < 3200:
@@ -318,6 +334,9 @@ def transcribe_pcm_16k(pcm_bytes: bytes, min_rms: float = 220.0) -> str:
             model_name = os.environ.get("WHISPER_MODEL", "tiny.en")
             _WHISPER_MODEL = WhisperModel(model_name, device="cpu", compute_type="int8")
         audio_f32 = arr / 32768.0
+        peak = float(np.max(np.abs(audio_f32)))
+        if 0.005 < peak < 0.45:
+            audio_f32 = audio_f32 * (0.45 / peak)
         segments, _ = _WHISPER_MODEL.transcribe(audio_f32, beam_size=1, vad_filter=True)
         return " ".join(seg.text.strip() for seg in segments).strip()
     except Exception as exc:
