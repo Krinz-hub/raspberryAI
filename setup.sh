@@ -7,6 +7,8 @@ PORT="${PORT:-8080}"
 HOST="${HOST:-0.0.0.0}"
 ESP_WS_TOKEN="${ESP_WS_TOKEN:-jelly-lab-2026}"
 WAKE_WORD="${WAKE_WORD:-0}"
+INSTALL_LLM="${INSTALL_LLM:-1}"
+SLM_MODEL="${SLM_MODEL:-qwen2.5:1.5b}"
 OS_NAME="$(uname -s)"
 
 echo "==> [1/4] Checking system dependencies ($OS_NAME)..."
@@ -68,6 +70,17 @@ if command -v tailscale >/dev/null 2>&1; then
   fi
 fi
 
+echo "==> [3.5/4] Setting up local LLM (Ollama + $SLM_MODEL)..."
+if [ "$INSTALL_LLM" = "1" ] && [ "$OS_NAME" = "Linux" ]; then
+  if ! command -v ollama >/dev/null 2>&1; then
+    curl -fsSL https://ollama.com/install.sh | sh || echo "Ollama install skipped/failed; you can still use LLM_API_KEY."
+  fi
+  if command -v ollama >/dev/null 2>&1; then
+    sudo systemctl enable --now ollama || true
+    ollama pull "$SLM_MODEL" || true
+  fi
+fi
+
 echo "==> [4/4] Configuring & starting Jelly AI Lab service..."
 if [ "$OS_NAME" = "Linux" ] && command -v systemctl >/dev/null 2>&1 && [ "${NO_SERVICE:-0}" != "1" ]; then
   SERVICE_FILE="/etc/systemd/system/tara-ai-lab.service"
@@ -86,6 +99,8 @@ Environment=HOST=$HOST
 Environment=PORT=$PORT
 Environment=ESP_WS_TOKEN=$ESP_WS_TOKEN
 Environment=WAKE_WORD=$WAKE_WORD
+Environment=USE_OLLAMA=1
+Environment=SLM_MODEL=$SLM_MODEL
 ExecStart=$REPO_DIR/start.sh
 Restart=always
 RestartSec=3

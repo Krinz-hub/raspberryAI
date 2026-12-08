@@ -71,8 +71,35 @@ async def _ollama_tags(base_url: str = "http://127.0.0.1:11434") -> list[str]:
     return []
 
 
+async def _call_openai_compat_llm(cleaned: str) -> tuple[dict, str] | None:
+    api_key = os.environ.get("LLM_API_KEY", "").strip()
+    if not api_key:
+        return None
+    base_url = os.environ.get("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+    model = os.environ.get("LLM_MODEL", "gpt-4o-mini")
+    messages = [{"role": "system", "content": JELLY_SYSTEM}]
+    messages.extend(CONVO_HISTORY[-6:])
+    messages.append({"role": "user", "content": cleaned})
+    try:
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        payload = {"model": model, "messages": messages, "temperature": 0.4, "max_tokens": 180}
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as s:
+            async with s.post(f"{base_url}/chat/completions", headers=headers, json=payload) as r:
+                if r.status == 200:
+                    data = await r.json()
+                    raw = data["choices"][0]["message"]["content"].strip()
+                    parsed = _extract_json(raw)
+                    if parsed and "tool" in parsed:
+                        return parsed, f"Jelly LLM ({model})"
+                    if raw:
+                        return {"tool": "reply", "text": raw}, f"Jelly LLM ({model})"
+    except Exception as exc:
+        log.warning("Cloud LLM error: %s", exc)
+    return None
+
+
 async def plan_with_tara_slm(user_text: str) -> tuple[dict, str]:
-    """Route manual commands directly to ESP32/Pi tools (optional Ollama if USE_OLLAMA=1)."""
+    """Route instant hardware commands and use LLM (Cloud or local Ollama) for natural conversation & planning."""
     # Strip optional wake word 'jelly' / 'hey jelly'
     cleaned = re.sub(r"^(hey\s+|ok\s+|hi\s+)?\b(jelly|jelli|gelly|jolly)\b[,:\s]*", "", user_text.strip(), flags=re.IGNORECASE).strip()
     if not cleaned:
@@ -81,31 +108,37 @@ async def plan_with_tara_slm(user_text: str) -> tuple[dict, str]:
     low = cleaned.lower()
     words = set(re.findall(r"[a-z0-9]+", low))
 
-    # Instant manual command routing (no Ollama needed)
-    if "capture" in low or "record" in low:
-        return {"tool": "capture_moment", "seconds": 30}, "Jelly Action (Capture)"
-    if any(s in words for s in ("blush", "angry", "happy", "sleepy", "sleeping", "random", "idle")):
-        for s in ("blush", "angry", "happy", "sleepy", "sleeping", "random", "idle"):
-            if s in words:
-                return {"tool": "set_face", "state": s}, "Jelly Action (Face)"
-    if "sleep" in words:
-        return {"tool": "set_face", "state": "sleeping"}, "Jelly Action (Face)"
-    if "tft off" in low or "screen off" in low or "display off" in low:
-        return {"tool": "set_tft", "mode": "off"}, "Jelly Action (TFT)"
-    if "tft cam" in low or "camera on screen" in low or "show camera" in low:
-        return {"tool": "set_tft", "mode": "cam"}, "Jelly Action (TFT)"
-    if "tft face" in low or "show face" in low:
-        return {"tool": "set_tft", "mode": "face"}, "Jelly Action (TFT)"
-    for snd in ("chime", "beep", "siren", "scale"):
-        if snd in words:
-            return {"tool": "play_sound", "preset": snd}, "Jelly Action (Sound)"
-    if any(w in words for w in ("status", "temp", "temperature", "ram", "cpu", "health")):
-        return {"tool": "system_status"}, "Jelly Action (Pi Status)"
-    if words & {"hand", "hold", "holding", "see", "look", "camera", "object", "front", "this"}:
-        return {"tool": "see_camera", "question": cleaned}, "Jelly Action (Vision)"
+    # Instant fast-path for short direct hardware commands (<5 words)
+    if len(words) <= 5:
+        if "capture" in low or "record" in low:
+            return {"tool": "capture_moment", "seconds": 30}, "Jelly Action (Capture)"
+        if any(s in words for s in ("blush", "angry", "happy", "sleepy", "sleeping", "random", "idle")):
+            for s in ("blush", "angry", "happy", "sleepy", "sleeping", "random", "idle"):
+                if s in words:
+                    return {"tool": "set_face", "state": s}, "Jelly Action (Face)"
+        if "sleep" in words:
+            return {"tool": "set_face", "state": "sleeping"}, "Jelly Action (Face)"
+        if "tft off" in low or "screen off" in low or "display off" in low:
+            return {"tool": "set_tft", "mode": "off"}, "Jelly Action (TFT)"
+        if "tft cam" in low or "camera on screen" in low or "show camera" in low:
+            return {"tool": "set_tft", "mode": "cam"}, "Jelly Action (TFT)"
+        if "tft face" in low or "show face" in low:
+            return {"tool": "set_tft", "mode": "face"}, "Jelly Action (TFT)"
+        for snd in ("chime", "beep", "siren", "scale"):
+            if snd in words:
+                return {"tool": "play_sound", "preset": snd}, "Jelly Action (Sound)"
+        if any(w in words for w in ("status", "temp", "temperature", "ram", "cpu", "health")):
+            return {"tool": "system_status"}, "Jelly Action (Pi Status)"
+        if words & {"hand", "hold", "holding", "see", "look", "camera", "object", "front", "this"}:
+            return {"tool": "see_camera", "question": cleaned}, "Jelly Action (Vision)"
 
-    # Optional Ollama SLM only when USE_OLLAMA=1
-    if os.environ.get("USE_OLLAMA", "0") == "1":
+    # 1. Try Cloud OpenAI-compatible LLM if LLM_API_KEY is configured
+    cloud_res = await _call_openai_compat_llm(cleaned)
+    if cloud_res:
+        return cloud_res
+
+    # 2. Try local Ollama LLM (auto-enabled unless USE_OLLAMA=0)
+    if os.environ.get("USE_OLLAMA", "1") != "0":
         base_url = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
         models = await _ollama_tags(base_url)
         preferred = os.environ.get("SLM_MODEL", "")
@@ -130,15 +163,15 @@ async def plan_with_tara_slm(user_text: str) -> tuple[dict, str]:
                             raw = data.get("message", {}).get("content", "").strip()
                             parsed = _extract_json(raw)
                             if parsed and "tool" in parsed:
-                                return parsed, f"Jelly SLM ({model})"
+                                return parsed, f"Jelly LLM ({model})"
                             if raw:
-                                return {"tool": "reply", "text": raw}, f"Jelly SLM ({model})"
+                                return {"tool": "reply", "text": raw}, f"Jelly LLM ({model})"
             except Exception as exc:
                 log.warning("Ollama SLM error: %s", exc)
 
     if words & {"hi", "hello", "hey"}:
-        return {"tool": "reply", "text": "Hi Dev! I am Jelly. Tell me a command like blush, capture, beep, or show camera."}, "Jelly Command"
-    return {"tool": "reply", "text": f"Got it Dev: {cleaned}."}, "Jelly Command"
+        return {"tool": "reply", "text": "Hi Dev! I am Jelly. Tell me a command or start Ollama for full AI chat."}, "Jelly Command"
+    return {"tool": "reply", "text": f"Got it Dev: {cleaned}. (Start Ollama or set LLM_API_KEY for full AI replies.)"}, "Jelly Command"
 
 
 def _extract_json(raw: str) -> dict | None:
