@@ -572,7 +572,7 @@ async def api_cmd(request: web.Request) -> web.Response:
         "RECAL", "CAM_FLIP", "CAM_MIRROR",
         "FACE:IDLE", "FACE:LISTENING", "FACE:THINKING", "FACE:SCANNING",
         "FACE:SPEAKING", "FACE:HAPPY", "FACE:SLEEPY", "FACE:SLEEPING",
-        "FACE:RECORDING", "FACE:BLUSH", "FACE:ANGRY", "FACE:RANDOM",
+        "FACE:RECORDING", "FACE:BLUSH", "FACE:ANGRY", "FACE:BLINK", "FACE:RANDOM",
     }
     if cmd not in allowed:
         return web.json_response({"ok": False, "error": "invalid cmd"}, status=400)
@@ -613,6 +613,18 @@ async def process_jelly_query(app: web.Application, text: str) -> dict:
             await _send_esp_cmd(source, "BEEP")
             await _send_esp_cmd(source, "FACE:LISTENING")
             reply = "Yes Dev? I am awake and listening."
+        elif tool == "capture_photo":
+            jpeg = source.latest_jpeg
+            if jpeg:
+                await _send_esp_cmd(source, "BEEP")
+                await _send_esp_cmd(source, "FACE:HAPPY")
+                from datetime import datetime
+                fname = f"photo_{datetime.now().strftime('%Y%m%d_%H%M%S')}.jpg"
+                with open(os.path.join(CAPTURES_DIR, fname), "wb") as f:
+                    f.write(jpeg)
+                reply = f"Photo captured and saved as {fname}, Dev!"
+            else:
+                reply = "No camera frame available right now, Dev."
         elif tool == "capture_moment":
             secs = max(5, min(60, int(action.get("seconds", 30))))
             await _send_esp_cmd(source, "FACE:RECORDING")
@@ -643,7 +655,7 @@ async def process_jelly_query(app: web.Application, text: str) -> dict:
             reply = f"Done Dev, executed {hw.lower().replace('_', ' ')} on the ESP32."
         elif tool == "set_face":
             st_name = str(action.get("state", "happy")).upper()
-            if st_name not in ("IDLE", "HAPPY", "BLUSH", "ANGRY", "SLEEPY", "SLEEPING", "RANDOM"):
+            if st_name not in ("IDLE", "HAPPY", "BLUSH", "ANGRY", "BLINK", "SLEEPY", "SLEEPING", "RANDOM"):
                 st_name = "HAPPY"
             await _send_esp_cmd(source, f"FACE:{st_name}")
             reply = f"Okay Dev, switching my expression to {st_name.lower()}!"

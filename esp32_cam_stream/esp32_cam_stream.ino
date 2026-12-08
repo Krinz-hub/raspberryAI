@@ -65,7 +65,8 @@ enum FaceState {
   FACE_SLEEPING = 7,
   FACE_RECORDING = 8,
   FACE_BLUSH = 9,
-  FACE_ANGRY = 10
+  FACE_ANGRY = 10,
+  FACE_BLINK = 11
 };
 
 static SPIClass tftSPI(HSPI);
@@ -192,9 +193,10 @@ void drawCuteFace(uint32_t tick) {
     }
   }
 
-  bool blinking = (st == FACE_IDLE || st == FACE_SPEAKING ||
-                   st == FACE_RECORDING || st == FACE_BLUSH) &&
-                  ((tick % 58) > 54);
+  bool blinking = (st == FACE_BLINK && ((tick % 12) < 6)) ||
+                  ((st == FACE_IDLE || st == FACE_SPEAKING ||
+                    st == FACE_RECORDING || st == FACE_BLUSH) &&
+                   ((tick % 58) > 54));
   bool doWink = (st == FACE_IDLE && idleMood == 3 && (tick % 35) < 22);
 
   if (st == FACE_SLEEPING) {
@@ -687,6 +689,8 @@ void setFaceStateByName(const String &name) {
     faceState = FACE_BLUSH;
   else if (s == "ANGRY")
     faceState = FACE_ANGRY;
+  else if (s == "BLINK")
+    faceState = FACE_BLINK;
   else if (s == "RANDOM") {
     FaceState choices[] = {FACE_IDLE, FACE_HAPPY, FACE_BLUSH, FACE_ANGRY,
                            FACE_THINKING};
@@ -801,6 +805,7 @@ const char *faceStateName() {
   case FACE_RECORDING: return "RECORDING";
   case FACE_BLUSH: return "BLUSH";
   case FACE_ANGRY: return "ANGRY";
+  case FACE_BLINK: return "BLINK";
   default: return "IDLE";
   }
 }

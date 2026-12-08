@@ -29,11 +29,12 @@ JELLY_SYSTEM = (
     "You are talking directly to Dev. Be natural, warm, and concise (1-2 short spoken sentences). "
     "Never use generic robotic boilerplate like 'ask me or chat with me'. "
     "You have tools. If the user asks you to do something that needs a tool, respond ONLY with a JSON object:\n"
+    '- Capture photo / image: {"tool":"capture_photo"}\n'
     '- Capture 30s video: {"tool":"capture_moment","seconds":30}\n'
     '- Look at camera / see what is in hand: {"tool":"see_camera","question":"<question>"}\n'
     '- Play sound (chime|beep|siren|scale): {"tool":"play_sound","preset":"chime"}\n'
     '- Change TFT screen (face|cam|off): {"tool":"set_tft","mode":"face"}\n'
-    '- Change face emotion (happy|blush|angry|sleepy|sleeping|idle|random): {"tool":"set_face","state":"blush"}\n'
+    '- Change face emotion (blink|happy|blush|angry|sleepy|sleeping|idle|random): {"tool":"set_face","state":"blush"}\n'
     '- Check Raspberry Pi status (CPU temp, load, RAM): {"tool":"system_status"}\n'
     '- Normal conversation: {"tool":"reply","text":"<your spoken reply>"}\n'
     "Always output valid JSON."
@@ -81,30 +82,38 @@ async def plan_with_tara_slm(user_text: str) -> tuple[dict, str]:
     low = cleaned.lower()
     words = set(re.findall(r"[a-z0-9]+", low))
 
-    # Instant manual command routing (no Ollama needed)
-    if "capture" in low or "record" in low:
-        return {"tool": "capture_moment", "seconds": 30}, "Jelly Action (Capture)"
-    if any(s in words for s in ("blush", "angry", "happy", "sleepy", "sleeping", "random", "idle")):
-        for s in ("blush", "angry", "happy", "sleepy", "sleeping", "random", "idle"):
+    # Instant Voice & Text Command Routing (English + Hinglish)
+    if any(w in words for w in ("photo", "image", "picture", "pic", "snap", "selfie", "click")):
+        return {"tool": "capture_photo"}, "Jelly Voice (Photo)"
+    if "capture" in low or "record" in low or "video" in words:
+        return {"tool": "capture_moment", "seconds": 30}, "Jelly Voice (Video)"
+    if any(s in words for s in ("blink", "blush", "angry", "happy", "sleepy", "sleeping", "random", "idle", "smile")):
+        if "smile" in words:
+            return {"tool": "set_face", "state": "happy"}, "Jelly Voice (Face)"
+        for s in ("blink", "blush", "angry", "happy", "sleepy", "sleeping", "random", "idle"):
             if s in words:
-                return {"tool": "set_face", "state": s}, "Jelly Action (Face)"
+                return {"tool": "set_face", "state": s}, "Jelly Voice (Face)"
     if "sleep" in words:
-        return {"tool": "set_face", "state": "sleeping"}, "Jelly Action (Face)"
+        return {"tool": "set_face", "state": "sleeping"}, "Jelly Voice (Face)"
     if "recalibrate" in low or "calibrate" in low or "recal" in words:
-        return {"tool": "hw_cmd", "cmd": "RECAL"}, "Jelly Action (Calibrate)"
+        return {"tool": "hw_cmd", "cmd": "RECAL"}, "Jelly Voice (Calibrate)"
     if "flip" in words:
-        return {"tool": "hw_cmd", "cmd": "CAM_FLIP"}, "Jelly Action (Camera)"
+        return {"tool": "hw_cmd", "cmd": "CAM_FLIP"}, "Jelly Voice (Camera)"
     if "mirror" in words:
-        return {"tool": "hw_cmd", "cmd": "CAM_MIRROR"}, "Jelly Action (Camera)"
+        return {"tool": "hw_cmd", "cmd": "CAM_MIRROR"}, "Jelly Voice (Camera)"
+    if "echo on" in low:
+        return {"tool": "hw_cmd", "cmd": "ECHO_ON"}, "Jelly Voice (Audio)"
+    if "echo off" in low:
+        return {"tool": "hw_cmd", "cmd": "ECHO_OFF"}, "Jelly Voice (Audio)"
     if "tft off" in low or "screen off" in low or "display off" in low:
-        return {"tool": "set_tft", "mode": "off"}, "Jelly Action (TFT)"
-    if "tft cam" in low or "camera on screen" in low or "show camera" in low:
-        return {"tool": "set_tft", "mode": "cam"}, "Jelly Action (TFT)"
-    if "tft face" in low or "show face" in low:
-        return {"tool": "set_tft", "mode": "face"}, "Jelly Action (TFT)"
+        return {"tool": "set_tft", "mode": "off"}, "Jelly Voice (TFT)"
+    if "tft cam" in low or "camera on" in low or "show camera" in low or "direct cam" in low:
+        return {"tool": "set_tft", "mode": "cam"}, "Jelly Voice (TFT)"
+    if "tft face" in low or "show face" in low or "face mode" in low:
+        return {"tool": "set_tft", "mode": "face"}, "Jelly Voice (TFT)"
     for snd in ("chime", "beep", "siren", "scale"):
         if snd in words:
-            return {"tool": "play_sound", "preset": snd}, "Jelly Action (Sound)"
+            return {"tool": "play_sound", "preset": snd}, "Jelly Voice (Sound)"
     if any(w in words for w in ("status", "temp", "temperature", "ram", "cpu", "health")):
         return {"tool": "system_status"}, "Jelly Action (Pi Status)"
     if words & {"hand", "hold", "holding", "see", "look", "camera", "object", "front", "this"}:
