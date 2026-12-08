@@ -70,7 +70,7 @@ if command -v tailscale >/dev/null 2>&1; then
 fi
 
 echo "==> [3.5/4] Installing & configuring Local LLM (Ollama: $OLLAMA_MODEL, 100% local)..."
-if ! command -v ollama >/dev/null 2>&1; then
+if ! command -v ollama >/dev/null 2>&1 || ( [ "$OS_NAME" = "Linux" ] && [ ! -e /usr/local/lib/ollama/llama-server ] && [ ! -e /usr/lib/ollama/llama-server ] ); then
   if [ "$OS_NAME" = "Linux" ]; then
     curl -fsSL https://ollama.com/install.sh | sh || echo "Warning: Ollama install failed; continuing without local LLM."
   else
