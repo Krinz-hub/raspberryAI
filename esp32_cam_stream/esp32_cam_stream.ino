@@ -414,6 +414,8 @@ static String funnelToken = "jelly-lab-2026";
 static bool wsConnected = false;
 static unsigned long lastWsFrameMs = 0;
 static bool serialStreamMode = false;
+static bool camVflip = true;
+static bool camHmirror = false;
 static uint8_t jpgScaleForTft = 4;
 
 bool initCameraWithPins(const CamPins &p, framesize_t size, int fbCount,
@@ -811,8 +813,31 @@ void sendWsStatus(const String &lastCmd) {
   String json = String("{\"type\":\"esp_status\",\"tft\":\"") + tftStr +
                 "\",\"face\":\"" + faceStateName() +
                 "\",\"echo\":" + (echoMode ? "true" : "false") +
+                ",\"vflip\":" + (camVflip ? "true" : "false") +
+                ",\"hmirror\":" + (camHmirror ? "true" : "false") +
                 ",\"cmd\":\"" + lastCmd + "\"}";
   webSocket.sendTXT(json);
+}
+
+void recalibrateHardware() {
+  sensor_t *s = esp_camera_sensor_get();
+  if (s) {
+    s->set_whitebal(s, 1);
+    s->set_awb_gain(s, 1);
+    s->set_exposure_ctrl(s, 1);
+    s->set_aec2(s, 1);
+    s->set_gain_ctrl(s, 1);
+    s->set_brightness(s, 0);
+    s->set_contrast(s, 0);
+    s->set_vflip(s, camVflip ? 1 : 0);
+    s->set_hmirror(s, camHmirror ? 1 : 0);
+  }
+  if (tftReady) {
+    tft.setRotation(1);
+    tft.setSPISpeed(40000000);
+    setTftMode(tftMode);
+  }
+  playSoundPreset("beep");
 }
 
 void onWsEvent(WStype_t type, uint8_t *payload, size_t length) {
@@ -1089,6 +1114,18 @@ void handleSerialCommand(const String &cmd) {
     setTftMode(TFT_CAM);
   } else if (cmd == "TFT_OFF") {
     setTftMode(TFT_OFF);
+  } else if (cmd == "RECAL") {
+    recalibrateHardware();
+  } else if (cmd == "CAM_FLIP") {
+    camVflip = !camVflip;
+    sensor_t *s = esp_camera_sensor_get();
+    if (s)
+      s->set_vflip(s, camVflip ? 1 : 0);
+  } else if (cmd == "CAM_MIRROR") {
+    camHmirror = !camHmirror;
+    sensor_t *s = esp_camera_sensor_get();
+    if (s)
+      s->set_hmirror(s, camHmirror ? 1 : 0);
   } else if (cmd.startsWith("MIC_SAMPLE ")) {
     int sec = cmd.substring(11).toInt();
     sendSerialMicPcm(sec > 0 ? sec : 2);

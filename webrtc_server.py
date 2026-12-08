@@ -190,6 +190,8 @@ class WebSocketSource:
                                 "tft": payload.get("tft", "FACE"),
                                 "face": payload.get("face", "IDLE"),
                                 "echo": bool(payload.get("echo", False)),
+                                "vflip": bool(payload.get("vflip", True)),
+                                "hmirror": bool(payload.get("hmirror", False)),
                                 "cmd": payload.get("cmd", ""),
                             }
                     except Exception:
@@ -567,6 +569,7 @@ async def api_cmd(request: web.Request) -> web.Response:
     allowed = {
         "CHIME", "BEEP", "SIREN", "SCALE", "ECHO_ON", "ECHO_OFF",
         "TFT_ON", "TFT_OFF", "TFT_FACE", "TFT_CAM",
+        "RECAL", "CAM_FLIP", "CAM_MIRROR",
         "FACE:IDLE", "FACE:LISTENING", "FACE:THINKING", "FACE:SCANNING",
         "FACE:SPEAKING", "FACE:HAPPY", "FACE:SLEEPY", "FACE:SLEEPING",
         "FACE:RECORDING", "FACE:BLUSH", "FACE:ANGRY", "FACE:RANDOM",
@@ -634,6 +637,10 @@ async def process_jelly_query(app: web.Application, text: str) -> dict:
             cmd = "TFT_CAM" if mode == "cam" else ("TFT_OFF" if mode == "off" else "TFT_FACE")
             await _send_esp_cmd(source, cmd)
             reply = f"Switched the display to {mode} mode, Dev."
+        elif tool == "hw_cmd":
+            hw = str(action.get("cmd", "RECAL")).upper()
+            await _send_esp_cmd(source, hw)
+            reply = f"Done Dev, executed {hw.lower().replace('_', ' ')} on the ESP32."
         elif tool == "set_face":
             st_name = str(action.get("state", "happy")).upper()
             if st_name not in ("IDLE", "HAPPY", "BLUSH", "ANGRY", "SLEEPY", "SLEEPING", "RANDOM"):

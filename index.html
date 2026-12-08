@@ -278,7 +278,8 @@
           </div>
           <div class="input-row">
             <input id="askInput" type="text" placeholder="Type command or message (e.g. 'blush', 'show camera', 'hello Jelly')..." />
-            <button id="voiceBtn" onclick="startVoice()">🎤 Voice</button>
+            <button id="voiceBtn" onclick="startVoice()">🎤 Browser</button>
+            <button id="espMicBtn" onclick="talkViaEsp()" title="Listen on ESP32 INMP441 mic for 4s">🗣️ ESP Mic</button>
             <button class="pri" onclick="askAI()">Send</button>
             <button onclick="speakDirect()" title="Speak directly on ESP32 speaker">🔊 Speak</button>
           </div>
@@ -342,6 +343,15 @@
               <button onclick="sendCmd('SCALE')">🎵 Scale</button>
               <button id="echoOn" onclick="setEcho(true)">🔊 Echo ON</button>
               <button id="echoOff" class="on" onclick="setEcho(false)">🔇 Echo OFF</button>
+            </div>
+          </div>
+
+          <div>
+            <div class="lbl">Calibration &amp; Sensor Map</div>
+            <div class="btns3">
+              <button onclick="sendCmd('RECAL')" title="Recalibrate OV2640 AWB/AEC + ST7735 TFT">⚙ Recalibrate</button>
+              <button id="camFlipBtn" onclick="sendCmd('CAM_FLIP')">⇅ Flip</button>
+              <button id="camMirrorBtn" onclick="sendCmd('CAM_MIRROR')">⇄ Mirror</button>
             </div>
           </div>
 
@@ -495,6 +505,25 @@
         $("wakeBtn").className = wakeActive ? "on" : "";
         addLog("Wake word " + (wakeActive ? "enabled" : "disabled"), "ok");
       } catch (e) { addLog("Wake toggle error: " + e.message, "err"); }
+    }
+
+    async function talkViaEsp() {
+      $("espMicBtn").textContent = "👂 Listening (4s)...";
+      addLog("Listening on ESP32 mic for 4s...");
+      try {
+        const r = await fetch("/api/listen", { method: "POST" });
+        const d = await r.json();
+        if (d.ok) {
+          if (d.heard) addLog("ESP Heard → " + d.heard);
+          addLog("Jelly → " + d.reply, "ok");
+        } else {
+          addLog("ESP Mic: " + (d.error || "no speech"), "err");
+        }
+      } catch (e) {
+        addLog("ESP Mic error: " + e.message, "err");
+      } finally {
+        $("espMicBtn").textContent = "🗣️ ESP Mic";
+      }
     }
 
     function startVoice() {
@@ -715,6 +744,8 @@
           document.querySelectorAll("#faceGrid button").forEach((b) => b.classList.toggle("on", b.dataset.face === es.face));
           $("echoOn").className = es.echo ? "on" : "";
           $("echoOff").className = es.echo ? "" : "on";
+          if (typeof es.vflip === "boolean") $("camFlipBtn").className = es.vflip ? "on" : "";
+          if (typeof es.hmirror === "boolean") $("camMirrorBtn").className = es.hmirror ? "on" : "";
         }
         if (d.esp_connected === false) {
           setStatus("ESP32 Offline", "err");
