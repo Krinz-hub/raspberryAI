@@ -76,6 +76,8 @@ static bool tftReady = false;
 static volatile TftMode tftMode = TFT_FACE;
 static volatile FaceState faceState = FACE_IDLE;
 static volatile unsigned long lastActivityMs = 0;
+static volatile unsigned long faceRevertAtMs = 0;
+static volatile FaceState faceRevertTarget = FACE_IDLE;
 static uint8_t *tftJpgBuf = nullptr;
 static uint16_t *tftRgbBuf = nullptr;
 static size_t tftJpgLen = 0;
@@ -346,6 +348,15 @@ void tftTask(void *param) {
       continue;
     }
     if (tftMode == TFT_FACE) {
+      unsigned long now = millis();
+      if (faceRevertAtMs > 0 && now >= faceRevertAtMs) {
+        faceRevertAtMs = 0;
+        faceState = faceRevertTarget;
+      } else if (faceState == FACE_IDLE && now - lastActivityMs > 45000) {
+        faceState = FACE_SLEEPY;
+      } else if (faceState == FACE_SLEEPY && now - lastActivityMs > 90000) {
+        faceState = FACE_SLEEPING;
+      }
       drawCuteFace(tick++);
       vTaskDelay(pdMS_TO_TICKS(45));
       continue;
@@ -447,6 +458,7 @@ void audioRingPush(const uint8_t *data, size_t len) {
 void audioPlayTask(void *param) {
   static int16_t pcmChunk[1024];
   bool playing = false;
+  FaceState preSpeakFace = FACE_IDLE;
   for (;;) {
     if (!audioReady || !audioRing || !audioRingMutex) {
       vTaskDelay(pdMS_TO_TICKS(20));
@@ -460,6 +472,13 @@ void audioPlayTask(void *param) {
       if (!playing) {
         if (avail >= 8192 || (avail >= 512 && millis() - lastAudioRxMs > 120)) {
           playing = true;
+          preSpeakFace = (faceState == FACE_SPEAKING || faceState == FACE_THINKING ||
+                          faceState == FACE_LISTENING || faceState == FACE_SCANNING)
+                             ? FACE_IDLE
+                             : faceState;
+          faceRevertAtMs = 0;
+          faceState = FACE_SPEAKING;
+          lastActivityMs = millis();
         }
       }
       if (playing && avail >= 2) {
@@ -474,6 +493,10 @@ void audioPlayTask(void *param) {
         continue;
       } else if (playing && avail < 2) {
         playing = false;
+        lastActivityMs = millis();
+        faceState = FACE_HAPPY;
+        faceRevertTarget = preSpeakFace;
+        faceRevertAtMs = millis() + 900;
       }
       xSemaphoreGive(audioRingMutex);
     }
@@ -731,15 +754,20 @@ void setTftMode(TftMode mode) {
 
 void setFaceStateByName(const String &name) {
   lastActivityMs = millis();
+  faceRevertAtMs = 0;
   String s = name;
   s.toUpperCase();
   if (s == "LISTENING")
     faceState = FACE_LISTENING;
-  else if (s == "THINKING")
+  else if (s == "THINKING") {
     faceState = FACE_THINKING;
-  else if (s == "SCANNING")
+    faceRevertTarget = FACE_IDLE;
+    faceRevertAtMs = millis() + 12000;
+  } else if (s == "SCANNING") {
     faceState = FACE_SCANNING;
-  else if (s == "SPEAKING")
+    faceRevertTarget = FACE_IDLE;
+    faceRevertAtMs = millis() + 12000;
+  } else if (s == "SPEAKING")
     faceState = FACE_SPEAKING;
   else if (s == "HAPPY")
     faceState = FACE_HAPPY;
@@ -753,9 +781,11 @@ void setFaceStateByName(const String &name) {
     faceState = FACE_BLUSH;
   else if (s == "ANGRY")
     faceState = FACE_ANGRY;
-  else if (s == "BLINK")
+  else if (s == "BLINK") {
     faceState = FACE_BLINK;
-  else if (s == "RANDOM") {
+    faceRevertTarget = FACE_IDLE;
+    faceRevertAtMs = millis() + 1600;
+  } else if (s == "RANDOM") {
     FaceState choices[] = {FACE_IDLE, FACE_HAPPY, FACE_BLUSH, FACE_ANGRY,
                            FACE_THINKING};
     faceState = choices[esp_random() % 5];

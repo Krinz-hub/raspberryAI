@@ -704,13 +704,9 @@ async def process_jelly_query(app: web.Application, text: str) -> dict:
 
         st["last_model"] = model
         st["last_event"] = reply
-        await _speak_on_esp(app, reply)
         if tool == "set_face":
             await _send_esp_cmd(source, f"FACE:{st_name}")
-        elif tool != "wake":
-            await _send_esp_cmd(source, "FACE:HAPPY")
-            await asyncio.sleep(1.5)
-            await _send_esp_cmd(source, "FACE:IDLE")
+        await _speak_on_esp(app, reply)
         return {"ok": True, "tool": tool, "model": model, "reply": reply}
     finally:
         st["busy"] = False
@@ -783,7 +779,6 @@ async def api_speak(request: web.Request) -> web.Response:
     if not text:
         return web.json_response({"ok": False, "error": "empty text"}, status=400)
     await _speak_on_esp(request.app, text)
-    await _send_esp_cmd(request.app["source"], "FACE:IDLE")
     request.app["state"]["last_event"] = f"Spoke on ESP32: {text}"
     return web.json_response({"ok": True, "text": text})
 
