@@ -1,15 +1,12 @@
 #include "esp_camera.h"
-#include <WiFi.h>
-#include <WebServer.h>
-#include <WebSocketsClient.h>
-#include <Preferences.h>
-#include <SPI.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7735.h>
 #include <ESP_I2S.h>
+#include <Preferences.h>
 #include <SPI.h>
 #include <TJpg_Decoder.h>
 #include <WebServer.h>
+#include <WebSocketsClient.h>
 #include <WiFi.h>
 #include <math.h>
 #include <strings.h>
@@ -403,7 +400,8 @@ static WiFiServer streamServer(81);
 static WiFiClient streamClient;
 static WebSocketsClient webSocket;
 static Preferences prefs;
-static String funnelHost = ""; // Set via Serial "FUNNEL <host>" or /funnel?host=...
+static String funnelHost =
+    ""; // Set via Serial "FUNNEL <host>" or /funnel?host=...
 static String funnelToken = "jelly-lab-2026";
 static bool wsConnected = false;
 static bool serialStreamMode = false;
@@ -767,9 +765,9 @@ void connectWiFi() {
   }
 }
 
-void handleSerialCommand(const String& cmd);
+void handleSerialCommand(const String &cmd);
 
-void onWsEvent(WStype_t type, uint8_t* payload, size_t length) {
+void onWsEvent(WStype_t type, uint8_t *payload, size_t length) {
   if (type == WStype_CONNECTED) {
     wsConnected = true;
     Serial.println("[WSS] Connected to Raspberry Pi Tailscale Funnel!");
@@ -777,20 +775,23 @@ void onWsEvent(WStype_t type, uint8_t* payload, size_t length) {
     wsConnected = false;
     Serial.println("[WSS] Disconnected");
   } else if (type == WStype_TEXT) {
-    String cmd((char*)payload, length);
+    String cmd((char *)payload, length);
     cmd.trim();
-    if (cmd.length() > 0) handleSerialCommand(cmd);
+    if (cmd.length() > 0)
+      handleSerialCommand(cmd);
   } else if (type == WStype_BIN) {
     if (length > 2 && payload[0] == 0x55 && payload[1] == 0xAA) {
-      playMonoPcm((const int16_t*)(payload + 2), (length - 2) / 2);
+      playMonoPcm((const int16_t *)(payload + 2), (length - 2) / 2);
     }
   }
 }
 
 void startFunnelClient() {
-  if (funnelHost.length() == 0 || WiFi.status() != WL_CONNECTED) return;
+  if (funnelHost.length() == 0 || WiFi.status() != WL_CONNECTED)
+    return;
   String path = "/ws/esp?token=" + funnelToken;
-  Serial.printf("[WSS] Connecting to wss://%s:443%s\n", funnelHost.c_str(), path.c_str());
+  Serial.printf("[WSS] Connecting to wss://%s:443%s\n", funnelHost.c_str(),
+                path.c_str());
   webSocket.beginSSL(funnelHost.c_str(), 443, path.c_str());
   webSocket.onEvent(onWsEvent);
   webSocket.setReconnectInterval(3000);
@@ -944,7 +945,8 @@ void setup() {
   streamServer.begin();
 
   prefs.begin("jelly", false);
-  funnelHost = prefs.getString("funnel_host", "raspberrypi-1.tailc8c1f6.ts.net");
+  funnelHost =
+      prefs.getString("funnel_host", "raspberrypi-1.tailc8c1f6.ts.net");
   funnelToken = prefs.getString("funnel_tok", "jelly-lab-2026");
   startFunnelClient();
   Serial.println("HTTP servers ready (port 80 and 81).");
@@ -997,7 +999,7 @@ void sendSerialMicPcm(int sec) {
   Serial.write(header, 8);
   Serial.write((const uint8_t *)pcm, dataBytes);
   if (wsConnected) {
-    uint8_t* wsPkt = (uint8_t*)ps_malloc(8 + dataBytes);
+    uint8_t *wsPkt = (uint8_t *)ps_malloc(8 + dataBytes);
     if (wsPkt) {
       memcpy(wsPkt, header, 8);
       memcpy(wsPkt + 8, pcm, dataBytes);
