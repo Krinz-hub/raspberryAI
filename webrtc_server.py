@@ -295,6 +295,33 @@ async def health(request: web.Request) -> web.Response:
     )
 
 
+async def mjpeg_stream(request: web.Request) -> web.StreamResponse:
+    source = request.app["source"]
+    resp = web.StreamResponse(
+        status=200,
+        headers={
+            "Content-Type": "multipart/x-mixed-replace; boundary=frame",
+            "Cache-Control": "no-cache",
+        },
+    )
+    await resp.prepare(request)
+    last_seq = -1
+    try:
+        while True:
+            async with source.cond:
+                while source.latest_jpeg is None or source.frame_seq == last_seq:
+                    await source.cond.wait()
+                last_seq = source.frame_seq
+                jpeg = source.latest_jpeg
+            hdr = (
+                f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(jpeg)}\r\n\r\n"
+            ).encode("ascii")
+            await resp.write(hdr + jpeg + b"\r\n")
+    except (asyncio.CancelledError, ConnectionResetError):
+        pass
+    return resp
+
+
 def _read_pi_stats() -> dict:
     stats: dict = {"temp_c": None, "load_1m": None, "mem_used_mb": None, "mem_total_mb": None}
     try:
@@ -547,6 +574,7 @@ def main() -> None:
 
     app.router.add_get("/", index)
     app.router.add_get("/health", health)
+    app.router.add_get("/stream.mjpg", mjpeg_stream)
     app.router.add_get("/api/stats", api_stats)
     app.router.add_post("/api/cmd", api_cmd)
     app.router.add_post("/api/ask", api_ask)

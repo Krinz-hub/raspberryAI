@@ -64,6 +64,7 @@
       <div class="card">
         <div class="video-box">
           <video id="video" autoplay playsinline muted></video>
+          <img id="mjpg" style="display:none;width:100%;height:100%;object-fit:contain;" />
         </div>
         <div class="bar" style="border:none;border-top:1px solid var(--b);border-radius:0;">
           <span id="vstats" class="mut">Waiting for video...</span>
@@ -212,7 +213,10 @@
 
       pc.ontrack = (e) => {
         if (e.receiver && "playoutDelayHint" in e.receiver) e.receiver.playoutDelayHint = 0;
+        $("mjpg").style.display = "none";
+        $("video").style.display = "block";
         $("video").srcObject = (e.streams && e.streams[0]) || new MediaStream([e.track]);
+        $("video").play().catch(() => {});
         setStatus("Live (WebRTC)", "ok");
       };
       pc.oniceconnectionstatechange = () => {
@@ -230,16 +234,29 @@
       if (!resp.ok) { setStatus("Offer failed", "err"); return; }
       await pc.setRemoteDescription(await resp.json());
 
+      let zeroChecks = 0;
       statsTimer = setInterval(async () => {
         if (!pc) return;
         const reports = await pc.getStats();
+        let gotVideo = false;
         reports.forEach((r) => {
           if (r.type === "inbound-rtp" && r.kind === "video") {
             const fps = r.framesPerSecond ? r.framesPerSecond.toFixed(1) : "?";
             const res = r.frameWidth && r.frameHeight ? `${r.frameWidth}x${r.frameHeight}` : "waiting";
             $("vstats").textContent = `${res} • ${fps} FPS • ${r.framesDecoded || 0} frames`;
+            if ((r.framesDecoded || 0) > 0) gotVideo = true;
           }
         });
+        if (!gotVideo) {
+          zeroChecks++;
+          if (zeroChecks >= 4) {
+            $("video").style.display = "none";
+            $("mjpg").src = "/stream.mjpg";
+            $("mjpg").style.display = "block";
+            setStatus("Live (MJPEG)", "ok");
+            clearInterval(statsTimer);
+          }
+        }
       }, 1000);
     }
 
