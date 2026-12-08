@@ -61,7 +61,9 @@ enum FaceState {
   FACE_HAPPY = 5,
   FACE_SLEEPY = 6,
   FACE_SLEEPING = 7,
-  FACE_RECORDING = 8
+  FACE_RECORDING = 8,
+  FACE_BLUSH = 9,
+  FACE_ANGRY = 10
 };
 
 static SPIClass tftSPI(HSPI);
@@ -94,9 +96,17 @@ void drawCuteFace(uint32_t tick) {
 
   FaceState st = faceState;
   unsigned long idleElapsed = millis() - lastActivityMs;
+  bool idleRandomBlush = false;
+  bool idleWink = false;
   if (st == FACE_IDLE) {
     if (idleElapsed >= 60000UL) st = FACE_SLEEPING;
     else if (idleElapsed >= 40000UL) st = FACE_SLEEPY;
+    else {
+      // Lively random idle mood every ~4.5s (100 ticks)
+      uint32_t moodSlot = (tick / 100) % 5;
+      if (moodSlot == 2 && (tick % 100) < 45) idleRandomBlush = true;
+      else if (moodSlot == 4 && (tick % 100) < 25) idleWink = true;
+    }
   }
 
   uint16_t eyeCol = ST77XX_CYAN;
@@ -104,7 +114,9 @@ void drawCuteFace(uint32_t tick) {
   else if (st == FACE_SCANNING) eyeCol = ST77XX_YELLOW;
   else if (st == FACE_THINKING) eyeCol = 0x7D7C;
   else if (st == FACE_HAPPY) eyeCol = ST77XX_MAGENTA;
-  else if (st == FACE_SLEEPY || st == FACE_SLEEPING) eyeCol = 0x5AEB; // dim slate-blue
+  else if (st == FACE_BLUSH || idleRandomBlush) eyeCol = 0xF81F; // warm pink/magenta
+  else if (st == FACE_ANGRY) eyeCol = ST77XX_RED;
+  else if (st == FACE_SLEEPY || st == FACE_SLEEPING) eyeCol = 0x5AEB;
   else if (st == FACE_RECORDING) eyeCol = ST77XX_WHITE;
 
   int lx = 34, rx = 98, ey = 32, ew = 28, eh = 34;
@@ -113,7 +125,6 @@ void drawCuteFace(uint32_t tick) {
     lookX = (int)(sinf(tick * 0.25f) * 8.0f);
     lookY = -4;
   } else if (st == FACE_IDLE) {
-    // Lively curiosity: glance left, right, up-left, center
     uint32_t phase = (tick / 35) % 6;
     if (phase == 1) { lookX = -6; lookY = -2; }
     else if (phase == 2) { lookX = 6; lookY = 1; }
@@ -121,10 +132,9 @@ void drawCuteFace(uint32_t tick) {
     else if (phase == 5) { lookX = 5; lookY = -3; }
   }
 
-  bool blinking = (st == FACE_IDLE || st == FACE_SPEAKING || st == FACE_RECORDING) && ((tick % 65) > 61);
+  bool blinking = (st == FACE_IDLE || st == FACE_SPEAKING || st == FACE_RECORDING || st == FACE_BLUSH) && ((tick % 65) > 61);
 
   if (st == FACE_SLEEPING) {
-    // Closed peaceful sleeping eyes + floating Zzz
     c.fillRoundRect(lx, ey + 18, ew, 4, 2, eyeCol);
     c.fillRoundRect(rx, ey + 18, ew, 4, 2, eyeCol);
     int zOff = (tick / 3) % 18;
@@ -141,6 +151,18 @@ void drawCuteFace(uint32_t tick) {
       c.drawLine(rx, ey + 18 + t, rx + ew / 2, ey + 4 + t, eyeCol);
       c.drawLine(rx + ew / 2, ey + 4 + t, rx + ew, ey + 18 + t, eyeCol);
     }
+  } else if (st == FACE_ANGRY) {
+    // Fierce angled eyes + angry brows
+    int shake = ((tick / 3) % 2 == 0) ? 1 : -1;
+    c.fillRoundRect(lx + shake, ey + 8, ew, 22, 6, ST77XX_RED);
+    c.fillRoundRect(rx + shake, ey + 8, ew, 22, 6, ST77XX_RED);
+    // Slanted black mask across top of eyes for angry brow
+    c.fillTriangle(lx - 2, ey, lx + ew + 4, ey, lx + ew + 4, ey + 16, ST77XX_BLACK);
+    c.fillTriangle(rx - 4, ey, rx + ew + 2, ey, rx - 4, ey + 16, ST77XX_BLACK);
+    for (int t = 0; t < 3; t++) {
+      c.drawLine(lx - 2, ey + t, lx + ew + 2, ey + 13 + t, ST77XX_RED);
+      c.drawLine(rx - 2, ey + 13 + t, rx + ew + 2, ey + t, ST77XX_RED);
+    }
   } else if (blinking) {
     c.fillRoundRect(lx + lookX, ey + eh / 2 - 2, ew, 5, 2, eyeCol);
     c.fillRoundRect(rx + lookX, ey + eh / 2 - 2, ew, 5, 2, eyeCol);
@@ -151,11 +173,23 @@ void drawCuteFace(uint32_t tick) {
     else if (st == FACE_SLEEPY) curH = 14;
     int curY = ey + (eh - curH) / 2 + lookY;
     c.fillRoundRect(lx + lookX, curY, ew, curH, 8, eyeCol);
-    c.fillRoundRect(rx + lookX, curY, ew, curH, 8, eyeCol);
+    if (idleWink) {
+      c.fillRoundRect(rx + lookX, ey + eh / 2 - 2, ew, 5, 2, eyeCol);
+    } else {
+      c.fillRoundRect(rx + lookX, curY, ew, curH, 8, eyeCol);
+    }
     if (curH >= 20) {
       c.fillCircle(lx + lookX + 8, curY + 8, 3, ST77XX_WHITE);
-      c.fillCircle(rx + lookX + 8, curY + 8, 3, ST77XX_WHITE);
+      if (!idleWink) c.fillCircle(rx + lookX + 8, curY + 8, 3, ST77XX_WHITE);
     }
+  }
+
+  // Cute rosy blush cheeks for FACE_BLUSH or random idle blush
+  if (st == FACE_BLUSH || idleRandomBlush) {
+    uint16_t cheekCol = 0xF98C; // soft rose pink
+    int pulse = ((tick / 6) % 2);
+    c.fillRoundRect(20, 70, 18, 9 + pulse, 4, cheekCol);
+    c.fillRoundRect(122, 70, 18, 9 + pulse, 4, cheekCol);
   }
 
   // Recording indicator
@@ -189,8 +223,16 @@ void drawCuteFace(uint32_t tick) {
     c.drawFastHLine(16, scanY, 128, ST77XX_YELLOW);
     c.drawFastHLine(16, scanY + 1, 128, ST77XX_YELLOW);
     c.fillRoundRect(mx - 20, my, 40, 4, 2, eyeCol);
+  } else if (st == FACE_ANGRY) {
+    // Angry zig/frown mouth
+    c.fillRoundRect(mx - 16, my, 32, 6, 3, ST77XX_RED);
+    c.fillRect(mx - 16, my + 4, 32, 4, ST77XX_BLACK);
+  } else if (st == FACE_BLUSH || idleRandomBlush) {
+    // Cute 'w' cat-smile
+    c.fillCircle(mx - 6, my, 5, eyeCol);
+    c.fillCircle(mx + 6, my, 5, eyeCol);
+    c.fillRect(mx - 12, my - 6, 24, 6, ST77XX_BLACK);
   } else if (st == FACE_SLEEPY) {
-    // Small sleepy yawn 'o'
     int yawnR = 4 + (int)(fabsf(sinf(tick * 0.12f)) * 4.0f);
     c.fillCircle(mx, my, yawnR, eyeCol);
   } else if (st == FACE_SLEEPING) {
@@ -489,6 +531,12 @@ void setFaceStateByName(const String& name) {
   else if (s == "SLEEPY") faceState = FACE_SLEEPY;
   else if (s == "SLEEPING") faceState = FACE_SLEEPING;
   else if (s == "RECORDING") faceState = FACE_RECORDING;
+  else if (s == "BLUSH") faceState = FACE_BLUSH;
+  else if (s == "ANGRY") faceState = FACE_ANGRY;
+  else if (s == "RANDOM") {
+    FaceState choices[] = {FACE_IDLE, FACE_HAPPY, FACE_BLUSH, FACE_ANGRY, FACE_THINKING};
+    faceState = choices[esp_random() % 5];
+  }
   else faceState = FACE_IDLE;
 }
 

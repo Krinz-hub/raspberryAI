@@ -33,6 +33,8 @@ TARA_SYSTEM = (
     '- Look at camera / see what is in hand: {"tool":"see_camera","question":"<question>"}\n'
     '- Play sound (chime|beep|siren|scale): {"tool":"play_sound","preset":"chime"}\n'
     '- Change TFT screen (face|cam|off): {"tool":"set_tft","mode":"face"}\n'
+    '- Change face emotion (happy|blush|angry|sleepy|sleeping|idle|random): {"tool":"set_face","state":"blush"}\n'
+    '- Check Raspberry Pi status (CPU temp, load, RAM): {"tool":"system_status"}\n'
     '- Normal conversation: {"tool":"reply","text":"<your spoken reply>"}\n'
     "Always output valid JSON."
 )

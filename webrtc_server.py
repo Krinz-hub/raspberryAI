@@ -417,7 +417,8 @@ async def api_cmd(request: web.Request) -> web.Response:
         "CHIME", "BEEP", "SIREN", "SCALE", "ECHO_ON", "ECHO_OFF",
         "TFT_ON", "TFT_OFF", "TFT_FACE", "TFT_CAM",
         "FACE:IDLE", "FACE:LISTENING", "FACE:THINKING", "FACE:SCANNING",
-        "FACE:SPEAKING", "FACE:HAPPY", "FACE:SLEEPY", "FACE:SLEEPING", "FACE:RECORDING",
+        "FACE:SPEAKING", "FACE:HAPPY", "FACE:SLEEPY", "FACE:SLEEPING",
+        "FACE:RECORDING", "FACE:BLUSH", "FACE:ANGRY", "FACE:RANDOM",
     }
     if cmd not in allowed:
         return web.json_response({"ok": False, "error": "invalid cmd"}, status=400)
@@ -463,6 +464,22 @@ async def api_ask(request: web.Request) -> web.Response:
             cmd = "TFT_CAM" if mode == "cam" else ("TFT_OFF" if mode == "off" else "TFT_FACE")
             await _send_esp_cmd(source, cmd)
             reply = f"Switched the display to {mode} mode, Dev."
+        elif tool == "set_face":
+            st_name = str(action.get("state", "happy")).upper()
+            if st_name not in ("IDLE", "HAPPY", "BLUSH", "ANGRY", "SLEEPY", "SLEEPING", "RANDOM"):
+                st_name = "HAPPY"
+            await _send_esp_cmd(source, f"FACE:{st_name}")
+            reply = f"Okay Dev, switching my expression to {st_name.lower()}!"
+        elif tool == "system_status":
+            pi = _read_pi_stats()
+            parts = []
+            if pi["temp_c"] is not None:
+                parts.append(f"CPU temperature is {pi['temp_c']} degrees Celsius")
+            if pi["load_1m"] is not None:
+                parts.append(f"load is {pi['load_1m']}")
+            if pi["mem_total_mb"]:
+                parts.append(f"memory used is {pi['mem_used_mb']} of {pi['mem_total_mb']} megabytes")
+            reply = ("System status: " + ", ".join(parts) + ".") if parts else "Everything is running smoothly, Dev!"
         else:
             reply = str(action.get("text", "")).strip() or "I am here, Dev."
 
@@ -474,9 +491,12 @@ async def api_ask(request: web.Request) -> web.Response:
         st["last_model"] = model
         st["last_event"] = reply
         await _speak_on_esp(request.app, reply)
-        await _send_esp_cmd(source, "FACE:HAPPY")
-        await asyncio.sleep(1.5)
-        await _send_esp_cmd(source, "FACE:IDLE")
+        if tool == "set_face":
+            await _send_esp_cmd(source, f"FACE:{st_name}")
+        else:
+            await _send_esp_cmd(source, "FACE:HAPPY")
+            await asyncio.sleep(1.5)
+            await _send_esp_cmd(source, "FACE:IDLE")
         return web.json_response({"ok": True, "tool": tool, "model": model, "reply": reply})
     finally:
         st["busy"] = False
