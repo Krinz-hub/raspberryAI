@@ -437,6 +437,8 @@ static uint8_t *audioRing = nullptr;
 static volatile size_t audioHead = 0;
 static volatile size_t audioTail = 0;
 static volatile unsigned long lastAudioRxMs = 0;
+static volatile bool audioReceiving = false;
+static volatile bool audioReadyToPlay = false;
 static SemaphoreHandle_t audioRingMutex = nullptr;
 
 void audioRingPush(const uint8_t *data, size_t len) {
@@ -470,8 +472,11 @@ void audioPlayTask(void *param) {
                   ? (audioHead - audioTail)
                   : (AUDIO_RING_SIZE - audioTail + audioHead);
       if (!playing) {
-        if (avail >= 8192 || (avail >= 512 && millis() - lastAudioRxMs > 120)) {
+        bool timedOut = (millis() - lastAudioRxMs > (audioReceiving ? 1500 : 150));
+        if (avail >= 2 && (audioReadyToPlay || timedOut)) {
           playing = true;
+          audioReadyToPlay = false;
+          audioReceiving = false;
           preSpeakFace = (faceState == FACE_SPEAKING || faceState == FACE_THINKING ||
                           faceState == FACE_LISTENING || faceState == FACE_SCANNING)
                              ? FACE_IDLE
@@ -1278,6 +1283,15 @@ void handleSerialCommand(const String &cmd) {
     startFunnelClient();
   } else if (cmd.startsWith("FACE:")) {
     setFaceStateByName(cmd.substring(5));
+  } else if (cmd == "AUDIO_START") {
+    audioReceiving = true;
+    audioReadyToPlay = false;
+    lastAudioRxMs = millis();
+    return;
+  } else if (cmd == "AUDIO_END") {
+    audioReceiving = false;
+    audioReadyToPlay = true;
+    return;
   } else if (cmd == "AUDIO_RAW") {
     unsigned long lastRx = millis();
     int16_t monoBuf[512];

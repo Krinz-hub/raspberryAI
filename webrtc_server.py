@@ -135,12 +135,14 @@ class WebSocketSource:
             return False
         try:
             async with self._send_lock:
-                for i in range(0, len(pcm), 8192):
-                    chunk = pcm[i : i + 8192]
+                await ws.send_str("AUDIO_START")
+                for i in range(0, len(pcm), 16384):
+                    chunk = pcm[i : i + 16384]
                     if len(chunk) & 1:
                         chunk = chunk[:-1]
                     if chunk:
                         await ws.send_bytes(b"\x55\xaa" + chunk)
+                await ws.send_str("AUDIO_END")
             return True
         except Exception:
             return False
