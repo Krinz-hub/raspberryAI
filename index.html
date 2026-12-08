@@ -46,19 +46,19 @@
       </div>
       <div class="row">
         <button id="wakeBtn" onclick="toggleWake()">Wake: Jelly OFF</button>
+        <button class="pri" onclick="capturePhoto()">Capture Photo</button>
         <button onclick="askAI('Jelly capture a moment')">Capture 30s</button>
-        <button id="snap">Snapshot</button>
-        <button id="reconnect" class="pri">Reconnect</button>
+        <button id="reconnect">Reconnect</button>
       </div>
     </div>
 
     <div class="card panel" style="gap:8px;">
       <div class="row">
-        <input id="askInput" type="text" placeholder="Say 'Jelly ...' or type a command (e.g. 'What is in my hand?')..." />
+        <input id="askInput" type="text" placeholder="Send wireless command (e.g. 'blush', 'beep', 'show camera', 'capture')..." />
         <button id="voiceBtn" onclick="startVoice()">Voice</button>
-        <button class="pri" onclick="askAI()">Ask Jelly</button>
+        <button class="pri" onclick="askAI()">Send</button>
       </div>
-      <div id="aiReply" class="reply mut">Jelly is ready. Enable "Wake: Jelly" to wake her hands-free!</div>
+      <div id="aiReply" class="reply mut">Jelly Portal ready.</div>
     </div>
 
     <div class="grid">
@@ -120,6 +120,18 @@
         </div>
         <div id="cmdMsg" class="mut"></div>
       </div>
+    </div>
+
+    <div class="card panel" style="gap:8px;">
+      <div class="row" style="justify-content:space-between;">
+        <div class="lbl" style="margin:0;">Captured Photos &amp; Videos (Download)</div>
+        <button onclick="loadCaptures()">Refresh</button>
+      </div>
+      <div id="photoPreview" style="display:none;gap:10px;align-items:center;flex-wrap:wrap;">
+        <img id="lastPhoto" style="max-height:140px;border-radius:8px;border:1px solid var(--b);" />
+        <a id="downloadPhoto" download class="badge ok" style="text-decoration:none;padding:8px 12px;">Download Photo</a>
+      </div>
+      <div id="gallery" class="row" style="gap:8px;"></div>
     </div>
   </div>
 
@@ -214,17 +226,42 @@
       rec.start();
     }
 
-    $("snap").onclick = () => {
-      const v = $("video");
-      if (!v.videoWidth) return;
-      const c = document.createElement("canvas");
-      c.width = v.videoWidth; c.height = v.videoHeight;
-      c.getContext("2d").drawImage(v, 0, 0);
-      const a = document.createElement("a");
-      a.download = "esp32-" + Date.now() + ".jpg";
-      a.href = c.toDataURL("image/jpeg", 0.9);
-      a.click();
-    };
+    async function capturePhoto() {
+      $("cmdMsg").textContent = "Capturing photo...";
+      try {
+        const r = await fetch("/api/photo", { method: "POST" });
+        const d = await r.json();
+        if (d.ok) {
+          $("lastPhoto").src = d.url;
+          $("downloadPhoto").href = d.url;
+          $("downloadPhoto").download = d.filename;
+          $("photoPreview").style.display = "flex";
+          $("cmdMsg").textContent = "Saved: " + d.filename;
+          loadCaptures();
+        } else {
+          $("cmdMsg").textContent = "Capture failed: " + (d.error || "err");
+        }
+      } catch (e) {
+        $("cmdMsg").textContent = "Error: " + e.message;
+      }
+    }
+
+    async function loadCaptures() {
+      try {
+        const d = await (await fetch("/api/captures")).json();
+        const g = $("gallery");
+        g.innerHTML = "";
+        (d.files || []).forEach((f) => {
+          const a = document.createElement("a");
+          a.href = f.url;
+          a.download = f.name;
+          a.className = "badge";
+          a.style.textDecoration = "none";
+          a.textContent = `${f.name} (${Math.round(f.size / 1024)} KB)`;
+          g.appendChild(a);
+        });
+      } catch {}
+    }
 
     async function startWebRTC() {
       if (statsTimer) clearInterval(statsTimer);
@@ -307,6 +344,7 @@
     $("reconnect").onclick = () => startWebRTC().catch(() => setStatus("Error", "err"));
     startWebRTC().catch(() => setStatus("Error", "err"));
     pollPiStats();
+    loadCaptures();
     setInterval(pollPiStats, 3000);
   </script>
 </body>

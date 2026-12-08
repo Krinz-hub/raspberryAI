@@ -18,6 +18,7 @@ from av import VideoFrame
 from PIL import Image
 
 from orchestrator import (
+    CAPTURES_DIR,
     CONVO_HISTORY,
     capture_moment_video,
     detect_person_in_frame,
@@ -555,6 +556,44 @@ async def api_ask(request: web.Request) -> web.Response:
     return web.json_response(res)
 
 
+async def api_photo(request: web.Request) -> web.Response:
+    source = request.app["source"]
+    jpeg = None
+    if not isinstance(source, SerialSource):
+        base = source.url.replace(":81/stream", "")
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=4)) as session:
+                async with session.get(base + "/capture") as resp:
+                    if resp.status == 200:
+                        jpeg = await resp.read()
+        except Exception:
+            pass
+    if not jpeg:
+        jpeg = source.latest_jpeg
+    if not jpeg:
+        return web.json_response({"ok": False, "error": "No camera frame available"}, status=503)
+
+    await _send_esp_cmd(source, "BEEP")
+    await _send_esp_cmd(source, "FACE:HAPPY")
+    from datetime import datetime
+    fname = f"photo_{datetime.now().strftime('%Y%m%d_%H%M%S')}.jpg"
+    fpath = os.path.join(CAPTURES_DIR, fname)
+    with open(fpath, "wb") as f:
+        f.write(jpeg)
+    request.app["state"]["last_event"] = f"Captured photo: {fname}"
+    return web.json_response({"ok": True, "filename": fname, "url": f"/captures/{fname}", "bytes": len(jpeg)})
+
+
+async def api_captures(request: web.Request) -> web.Response:
+    files = []
+    if os.path.isdir(CAPTURES_DIR):
+        for name in sorted(os.listdir(CAPTURES_DIR), reverse=True):
+            if name.endswith((".jpg", ".mp4")):
+                p = os.path.join(CAPTURES_DIR, name)
+                files.append({"name": name, "url": f"/captures/{name}", "size": os.path.getsize(p)})
+    return web.json_response({"files": files[:20]})
+
+
 async def api_wake(request: web.Request) -> web.Response:
     body = await request.json()
     st = request.app["state"]
@@ -715,6 +754,9 @@ def main() -> None:
     app.router.add_get("/api/stats", api_stats)
     app.router.add_post("/api/cmd", api_cmd)
     app.router.add_post("/api/ask", api_ask)
+    app.router.add_post("/api/photo", api_photo)
+    app.router.add_get("/api/captures", api_captures)
+    app.router.add_static("/captures", CAPTURES_DIR, show_index=False)
     app.router.add_post("/api/wake", api_wake)
     app.router.add_post("/offer", offer)
 
