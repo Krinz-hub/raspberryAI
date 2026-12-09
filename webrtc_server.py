@@ -876,7 +876,7 @@ async def api_cmd(request: web.Request) -> web.Response:
     allowed = {
         "CHIME", "BEEP", "SIREN", "SCALE", "ECHO_ON", "ECHO_OFF",
         "TFT_ON", "TFT_OFF", "TFT_FACE", "TFT_CAM",
-        "RECAL", "CAM_FLIP", "CAM_MIRROR", "CAM_ON", "CAM_OFF", "SNAP", "WS_VID_ON", "WS_VID_OFF",
+        "RECAL", "CAM_FLIP", "CAM_MIRROR", "CAM_ON", "CAM_OFF", "SNAP", "WS_VID_ON", "WS_VID_OFF", "WIFI_RESET",
         "FACE:IDLE", "FACE:LISTENING", "FACE:THINKING", "FACE:SCANNING",
         "FACE:SPEAKING", "FACE:HAPPY", "FACE:SLEEPY", "FACE:SLEEPING",
         "FACE:RECORDING", "FACE:BLUSH", "FACE:ANGRY", "FACE:BLINK", "FACE:MUSIC", "FACE:RANDOM",

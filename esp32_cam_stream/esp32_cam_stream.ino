@@ -7,6 +7,7 @@
 #include <SPI.h>
 #include <TJpg_Decoder.h>
 #include <WebServer.h>
+#include <DNSServer.h>
 #include <WebSocketsClient.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
@@ -546,6 +547,8 @@ static const CamPins PINS_XIAO_S3 = {-1,
                                      "XIAO_ESP32S3"};
 
 static WebServer server(80);
+static DNSServer dnsServer;
+static bool g_captivePortal = false;
 static WiFiServer streamServer(81);
 static WiFiClient streamClient;
 static WiFiUDP audioUdp;
@@ -1109,31 +1112,30 @@ void connectWiFi() {
   WiFi.disconnect(true);
   delay(200);
 
-  Serial.println("Scanning WiFi networks...");
-  int n = WiFi.scanNetworks();
-  String targetSsid = "";
+  String savedSsid = prefs.getString("wifi_ssid", "");
+  String savedPass = prefs.getString("wifi_pass", "");
 
-  for (int i = 0; i < n; i++) {
-    String ssid = WiFi.SSID(i);
-    int rssi = WiFi.RSSI(i);
-    wifi_auth_mode_t auth = WiFi.encryptionType(i);
-    Serial.printf("  [%d] %s (%d dBm) auth=%d\n", i, ssid.c_str(), rssi,
-                  (int)auth);
-
-    if (ssid == "spark-5730" || ssid == "5730") {
-      targetSsid = ssid;
-    } else if (targetSsid.isEmpty() && auth == WIFI_AUTH_OPEN &&
-               strcasestr(ssid.c_str(), "spark") != nullptr) {
-      targetSsid = ssid;
+  if (savedSsid.length() > 0) {
+    Serial.printf("Connecting to saved NVS WiFi: %s\n", savedSsid.c_str());
+    WiFi.begin(savedSsid.c_str(), savedPass.length() > 0 ? savedPass.c_str() : nullptr);
+  } else {
+    Serial.println("Scanning WiFi networks...");
+    int n = WiFi.scanNetworks();
+    String targetSsid = "";
+    for (int i = 0; i < n; i++) {
+      String ssid = WiFi.SSID(i);
+      wifi_auth_mode_t auth = WiFi.encryptionType(i);
+      if (ssid == "spark-5730" || ssid == "5730") {
+        targetSsid = ssid;
+      } else if (targetSsid.isEmpty() && auth == WIFI_AUTH_OPEN &&
+                 strcasestr(ssid.c_str(), "spark") != nullptr) {
+        targetSsid = ssid;
+      }
     }
+    if (targetSsid.isEmpty()) targetSsid = "spark-5730";
+    Serial.printf("Connecting to WiFi: %s\n", targetSsid.c_str());
+    WiFi.begin(targetSsid.c_str());
   }
-
-  if (targetSsid.isEmpty()) {
-    targetSsid = "spark-5730";
-  }
-
-  Serial.printf("Connecting to WiFi: %s\n", targetSsid.c_str());
-  WiFi.begin(targetSsid.c_str());
 
   unsigned long start = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - start < 12000) {
@@ -1143,6 +1145,7 @@ void connectWiFi() {
   Serial.println();
 
   if (WiFi.status() == WL_CONNECTED) {
+    g_captivePortal = false;
     WiFi.setSleep(false);
     esp_wifi_set_ps(WIFI_PS_NONE);
     WiFi.setTxPower(WIFI_TX_POWER);
@@ -1153,9 +1156,11 @@ void connectWiFi() {
     Serial.print(WiFi.localIP());
     Serial.println(":81/stream");
   } else {
-    Serial.println("STA WiFi failed; starting fallback AP ESP32-CAM-S3");
+    Serial.println("STA WiFi failed; starting captive portal AP Jelly-Setup");
     WiFi.mode(WIFI_AP);
-    WiFi.softAP("ESP32-CAM-S3", "12345678");
+    WiFi.softAP("Jelly-Setup");
+    dnsServer.start(53, "*", WiFi.softAPIP());
+    g_captivePortal = true;
     Serial.print("AP_IP: ");
     Serial.println(WiFi.softAPIP());
   }
@@ -1360,6 +1365,7 @@ void setup() {
     delay(3000);
   }
   faceState = FACE_THINKING;
+  prefs.begin("jelly", false);
   connectWiFi();
   delay(300);
 
@@ -1484,11 +1490,43 @@ void setup() {
     }
     server.send(200, "text/plain", "funnel=" + funnelHost);
   });
+  server.on("/wifi", HTTP_GET, []() {
+    String cur = prefs.getString("wifi_ssid", "");
+    server.send(200, "text/html",
+                "<html><body style='font-family:sans-serif;max-width:360px;margin:24px auto'>"
+                "<h3>Jelly Wi-Fi Setup</h3><p>Saved SSID: <b>" + cur + "</b></p>"
+                "<form method='POST' action='/wifi'>"
+                "SSID:<br><input name='ssid' style='width:100%;padding:8px'><br><br>"
+                "Password (blank if open):<br><input name='pass' type='password' style='width:100%;padding:8px'><br><br>"
+                "<button type='submit' style='padding:10px 18px'>Save & Reboot</button>"
+                "</form></body></html>");
+  });
+  server.on("/wifi", HTTP_POST, []() {
+    String ssid = server.arg("ssid");
+    String pass = server.arg("pass");
+    ssid.trim();
+    if (ssid.length() > 0) {
+      prefs.putString("wifi_ssid", ssid);
+      prefs.putString("wifi_pass", pass);
+      server.send(200, "text/html", "<html><body><h3>Saved! Rebooting...</h3></body></html>");
+      delay(400);
+      ESP.restart();
+    } else {
+      server.send(400, "text/plain", "SSID required");
+    }
+  });
+  server.onNotFound([]() {
+    if (g_captivePortal) {
+      server.sendHeader("Location", "/wifi", true);
+      server.send(302, "text/plain", "");
+    } else {
+      server.send(404, "text/plain", "Not found");
+    }
+  });
   server.begin();
   streamServer.begin();
   audioUdp.begin(8888);
 
-  prefs.begin("jelly", false);
   funnelHost =
       prefs.getString("funnel_host", FUNNEL_DEFAULT_HOST);
   funnelToken = prefs.getString("funnel_tok", "jelly-lab-2026");
@@ -1676,6 +1714,12 @@ void handleSerialCommand(const String &cmd) {
     startFunnelClient();
   } else if (cmd.startsWith("FACE:")) {
     setFaceStateByName(cmd.substring(5));
+  } else if (cmd == "WIFI_RESET") {
+    prefs.remove("wifi_ssid");
+    prefs.remove("wifi_pass");
+    delay(200);
+    ESP.restart();
+    return;
   } else if (cmd == "MIC_ON") {
     g_micEnabled = true;
     return;
@@ -1885,6 +1929,7 @@ void camTask(void *param) {
 }
 
 void loop() {
+  if (g_captivePortal) dnsServer.processNextRequest();
   server.handleClient();
   if (wsNeedReselect && !wsConnected && millis() - wsLastSelectMs > 5000) {
     wsNeedReselect = false;
