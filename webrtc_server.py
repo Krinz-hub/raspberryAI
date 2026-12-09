@@ -547,6 +547,7 @@ async def api_stats(request: web.Request) -> web.Response:
     data["last_event"] = st.get("last_event", "")
     data["last_model"] = st.get("last_model", "Jelly: Idle")
     data["wake_enabled"] = st.get("wake_enabled", False)
+    data["music"] = st.get("music", {"playing": False, "title": "", "artist": "", "art_url": "", "source": ""})
     return web.json_response(data)
 
 
@@ -615,7 +616,7 @@ async def api_cmd(request: web.Request) -> web.Response:
         "RECAL", "CAM_FLIP", "CAM_MIRROR", "CAM_ON", "CAM_OFF", "SNAP", "WS_VID_ON", "WS_VID_OFF",
         "FACE:IDLE", "FACE:LISTENING", "FACE:THINKING", "FACE:SCANNING",
         "FACE:SPEAKING", "FACE:HAPPY", "FACE:SLEEPY", "FACE:SLEEPING",
-        "FACE:RECORDING", "FACE:BLUSH", "FACE:ANGRY", "FACE:BLINK", "FACE:RANDOM",
+        "FACE:RECORDING", "FACE:BLUSH", "FACE:ANGRY", "FACE:BLINK", "FACE:MUSIC", "FACE:RANDOM",
     }
     if cmd not in allowed:
         return web.json_response({"ok": False, "error": "invalid cmd"}, status=400)
@@ -914,6 +915,138 @@ async def presence_loop(app: web.Application) -> None:
             log.debug("Presence loop error: %s", exc)
 
 
+def _query_now_playing() -> dict:
+    """Detect active track from Spotify/Apple Music (macOS) or playerctl (Linux)."""
+    import shutil
+    import subprocess
+
+    empty = {"playing": False, "title": "", "artist": "", "art_url": "", "source": ""}
+    if sys.platform == "darwin":
+        script = '''
+if application "Spotify" is running then
+  tell application "Spotify"
+    if player state is playing then
+      return "Spotify||" & name of current track & "||" & artist of current track & "||" & artwork url of current track
+    end if
+  end tell
+end if
+if application "Music" is running then
+  tell application "Music"
+    if player state is playing then
+      return "Music||" & name of current track & "||" & artist of current track & "||"
+    end if
+  end tell
+end if
+return ""
+'''
+        try:
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=1.5)
+            out = r.stdout.strip()
+            if out and "||" in out:
+                parts = out.split("||", 3)
+                return {
+                    "playing": True,
+                    "source": parts[0],
+                    "title": parts[1] if len(parts) > 1 else "",
+                    "artist": parts[2] if len(parts) > 2 else "",
+                    "art_url": parts[3] if len(parts) > 3 else "",
+                }
+        except Exception:
+            pass
+        return empty
+
+    if shutil.which("playerctl"):
+        try:
+            st_r = subprocess.run(["playerctl", "status"], capture_output=True, text=True, timeout=1.0)
+            if st_r.returncode == 0 and st_r.stdout.strip().lower() == "playing":
+                meta = subprocess.run(
+                    ["playerctl", "metadata", "--format", "{{playerName}}||{{title}}||{{artist}}||{{mpris:artUrl}}"],
+                    capture_output=True, text=True, timeout=1.0,
+                )
+                parts = meta.stdout.strip().split("||", 3)
+                return {
+                    "playing": True,
+                    "source": parts[0] if parts else "Player",
+                    "title": parts[1] if len(parts) > 1 else "",
+                    "artist": parts[2] if len(parts) > 2 else "",
+                    "art_url": parts[3] if len(parts) > 3 else "",
+                }
+        except Exception:
+            pass
+    return empty
+
+
+def _control_player(action: str) -> None:
+    import shutil
+    import subprocess
+
+    if sys.platform == "darwin":
+        cmd_map = {"playpause": "playpause", "next": "next track", "prev": "previous track"}
+        as_cmd = cmd_map.get(action)
+        if not as_cmd:
+            return
+        script = f'if application "Spotify" is running then tell application "Spotify" to {as_cmd}'
+        subprocess.run(["osascript", "-e", script], capture_output=True, timeout=1.5)
+    elif shutil.which("playerctl"):
+        cmd_map = {"playpause": "play-pause", "next": "next", "prev": "previous"}
+        pc_cmd = cmd_map.get(action)
+        if pc_cmd:
+            subprocess.run(["playerctl", pc_cmd], capture_output=True, timeout=1.0)
+
+
+async def api_music(request: web.Request) -> web.Response:
+    body = await request.json()
+    st = request.app["state"]
+    source = request.app["source"]
+    action = str(body.get("action", "")).lower()
+    if action in ("playpause", "next", "prev"):
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, _control_player, action)
+        return web.json_response({"ok": True, "action": action})
+
+    playing = bool(body.get("playing", False))
+    st["music_manual"] = playing
+    if playing:
+        st["music"] = {
+            "playing": True,
+            "title": str(body.get("title", "Retro Vinyl Session")),
+            "artist": str(body.get("artist", "Jelly DJ")),
+            "art_url": str(body.get("art_url", "")),
+            "source": str(body.get("source", "Manual")),
+        }
+        await _send_esp_cmd(source, "FACE:MUSIC")
+    else:
+        st["music"] = {"playing": False, "title": "", "artist": "", "art_url": "", "source": ""}
+        await _send_esp_cmd(source, "FACE:IDLE")
+    return web.json_response({"ok": True, "music": st["music"]})
+
+
+async def music_watch_loop(app: web.Application) -> None:
+    """Detect Spotify/MPRIS playback and sync Retro Vinyl Music Mode on UI & ESP32."""
+    loop = asyncio.get_running_loop()
+    source = app["source"]
+    st = app["state"]
+    was_playing = False
+    while True:
+        try:
+            await asyncio.sleep(2.5)
+            if st.get("music_manual"):
+                was_playing = True
+                continue
+            info = await loop.run_in_executor(None, _query_now_playing)
+            st["music"] = info
+            if info["playing"] and not was_playing:
+                await _send_esp_cmd(source, "FACE:MUSIC")
+                st["last_event"] = f"Now Playing: {info['title']} - {info['artist']}"
+            elif not info["playing"] and was_playing:
+                await _send_esp_cmd(source, "FACE:IDLE")
+            was_playing = info["playing"]
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.debug("Music watch error: %s", exc)
+
+
 async def offer(request: web.Request) -> web.Response:
     params = await request.json()
     sdp = RTCSessionDescription(sdp=params["sdp"], type=params["type"])
@@ -942,12 +1075,13 @@ async def offer(request: web.Request) -> web.Response:
 async def on_startup(app: web.Application) -> None:
     app["source"].start()
     app["wake_task"] = asyncio.create_task(esp_wake_loop(app))
+    app["music_task"] = asyncio.create_task(music_watch_loop(app))
     if os.environ.get("ENABLE_PRESENCE_GREET") == "1":
         app["presence_task"] = asyncio.create_task(presence_loop(app))
 
 
 async def on_shutdown(app: web.Application) -> None:
-    for key in ("presence_task", "wake_task"):
+    for key in ("presence_task", "wake_task", "music_task"):
         if app.get(key):
             app[key].cancel()
             try:
@@ -1013,6 +1147,7 @@ def main() -> None:
     app.router.add_post("/api/speak", api_speak)
     app.router.add_post("/api/wake", api_wake)
     app.router.add_post("/api/listen", api_listen)
+    app.router.add_post("/api/music", api_music)
     app.router.add_post("/offer", offer)
 
     log.info("Starting WebRTC server at http://%s:%d (source=%s)", args.host, args.port, args.url)

@@ -552,6 +552,47 @@
     .mut {
       color: var(--mut);
     }
+
+    /* Style 2: Retro Vinyl / Cassette Deck Mode */
+    body.music-mode {
+      background:
+        radial-gradient(900px 440px at 18% -5%, rgba(245, 158, 11, 0.18), transparent 60%),
+        radial-gradient(700px 380px at 88% 5%, rgba(217, 119, 6, 0.15), transparent 60%),
+        #0c0906;
+    }
+    .vinyl-deck {
+      display: none;
+      background: linear-gradient(135deg, rgba(28, 20, 12, 0.94), rgba(16, 12, 8, 0.95));
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      border-radius: 14px;
+      padding: 14px 18px;
+      gap: 16px;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      box-shadow: 0 12px 34px rgba(245, 158, 11, 0.12);
+    }
+    .vinyl-deck.open { display: flex; }
+    .vinyl-left { display: flex; align-items: center; gap: 16px; min-width: 240px; flex: 1; }
+    .vinyl-disc {
+      width: 84px; height: 84px; border-radius: 50%; flex-shrink: 0;
+      background:
+        radial-gradient(circle at center, #f59e0b 0 13px, #111 14px 16px, #1f1b18 17px 26px, #0b0908 27px 36px, #29221c 37px 42px);
+      border: 2px solid rgba(245, 158, 11, 0.55);
+      display: grid; place-items: center; overflow: hidden;
+      animation: spinVinyl 3.6s linear infinite;
+      box-shadow: 0 0 22px rgba(245, 158, 11, 0.25);
+    }
+    .vinyl-disc img { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; border: 2px solid #f59e0b; }
+    @keyframes spinVinyl { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    .vinyl-title { font-size: 16px; font-weight: 700; color: #fef3c7; }
+    .vinyl-artist { font-size: 12px; color: #f59e0b; margin-top: 2px; }
+    .vu-wrap { display: grid; gap: 5px; min-width: 170px; }
+    .vu-row { display: flex; align-items: center; gap: 6px; font-size: 10px; color: #fbbf24; font-family: ui-monospace, monospace; }
+    .vu-bars { display: flex; gap: 3px; }
+    .vu-seg { width: 8px; height: 10px; border-radius: 2px; background: rgba(245, 158, 11, 0.15); transition: background 0.12s; }
+    .vu-seg.lit { background: #f59e0b; box-shadow: 0 0 6px rgba(245, 158, 11, 0.6); }
+    .vu-seg.hot { background: #ef4444; box-shadow: 0 0 6px rgba(239, 68, 68, 0.6); }
   </style>
 </head>
 
@@ -570,10 +611,35 @@
         <span id="ice" class="mut" style="font-size:11px;">ICE: new</span>
       </div>
       <div class="row">
+        <button id="musicModeBtn" onclick="toggleManualMusic()">🎵 Vinyl Mode</button>
         <button id="wakeBtn" onclick="toggleWake()">🎙️ Wake: OFF</button>
         <button id="camPowerBtn" class="on" onclick="toggleCameraPower()">📷 Cam: ON</button>
         <button class="pri" onclick="capturePhoto()">📸 Snap Photo</button>
         <button id="reconnect">↻ Reconnect</button>
+      </div>
+    </div>
+
+    <!-- Style 2: Retro Vinyl / Cassette Deck Now-Playing Card -->
+    <div id="musicDeck" class="vinyl-deck">
+      <div class="vinyl-left">
+        <div class="vinyl-disc" id="vinylDisc">
+          <img id="vinylArt" style="display:none;" alt="Album Art" />
+        </div>
+        <div>
+          <div class="badge warn" style="margin-bottom:5px;" id="musicSrcBadge">🎵 Retro Vinyl • Playing</div>
+          <div class="vinyl-title" id="musicTitle">Retro Vinyl Session</div>
+          <div class="vinyl-artist" id="musicArtist">Jelly DJ</div>
+        </div>
+      </div>
+      <div class="vu-wrap">
+        <div class="vu-row"><span>L</span><div class="vu-bars" id="vuL"></div></div>
+        <div class="vu-row"><span>R</span><div class="vu-bars" id="vuR"></div></div>
+      </div>
+      <div class="row">
+        <button class="sm" onclick="musicAction('prev')">⏮ Prev</button>
+        <button class="pri sm" onclick="musicAction('playpause')">⏯ Play/Pause</button>
+        <button class="sm" onclick="musicAction('next')">⏭ Next</button>
+        <button class="danger sm" onclick="stopManualMusic()">✕</button>
       </div>
     </div>
 
@@ -666,6 +732,7 @@
               <button data-face="BLUSH" class="pink" onclick="setFace('BLUSH')">😊 Blush</button>
               <button data-face="ANGRY" class="danger" onclick="setFace('ANGRY')">😠 Angry</button>
               <button data-face="BLINK" onclick="setFace('BLINK')">😉 Blink</button>
+              <button data-face="MUSIC" onclick="setFace('MUSIC')">🎵 Music</button>
               <button data-face="RANDOM" onclick="setFace('RANDOM')">🎲 Random</button>
             </div>
           </div>
@@ -1094,6 +1161,9 @@
             $("camPowerBtn").className = camPowered ? "on" : "danger";
           }
         }
+        if (d.music) {
+          updateMusicDeck(d.music);
+        }
         if (d.esp_connected === false) {
           setStatus("ESP32 Offline", "err");
         } else if (!videoEnabled) {
@@ -1107,6 +1177,79 @@
 
     let videoEnabled = false;
     let camPowered = true;
+    let musicPlaying = false;
+    let vuTimer = null;
+
+    function renderVuBars() {
+      ["vuL", "vuR"].forEach((id) => {
+        const el = $(id);
+        if (!el || el.children.length) return;
+        for (let i = 0; i < 12; i++) {
+          const s = document.createElement("div");
+          s.className = "vu-seg";
+          el.appendChild(s);
+        }
+      });
+    }
+    function tickVu() {
+      ["vuL", "vuR"].forEach((id) => {
+        const segs = $(id)?.children;
+        if (!segs) return;
+        const lvl = musicPlaying ? Math.floor(4 + Math.random() * 9) : 0;
+        for (let i = 0; i < segs.length; i++) {
+          segs[i].className = "vu-seg" + (i < lvl ? (i >= 9 ? " hot" : " lit") : "");
+        }
+      });
+    }
+    function updateMusicDeck(m) {
+      musicPlaying = !!m.playing;
+      document.body.classList.toggle("music-mode", musicPlaying);
+      $("musicDeck").classList.toggle("open", musicPlaying);
+      $("musicModeBtn").className = musicPlaying ? "on" : "";
+      if (musicPlaying) {
+        renderVuBars();
+        $("musicTitle").textContent = m.title || "Retro Vinyl Session";
+        $("musicArtist").textContent = m.artist || "Jelly DJ";
+        $("musicSrcBadge").textContent = `🎵 ${m.source || "Music"} • Retro Vinyl`;
+        if (m.art_url) {
+          $("vinylArt").src = m.art_url;
+          $("vinylArt").style.display = "block";
+        } else {
+          $("vinylArt").style.display = "none";
+        }
+        if (!vuTimer) vuTimer = setInterval(tickVu, 140);
+      } else if (vuTimer) {
+        clearInterval(vuTimer);
+        vuTimer = null;
+        tickVu();
+      }
+    }
+    async function toggleManualMusic() {
+      const next = !musicPlaying;
+      const r = await fetch("/api/music", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ playing: next, title: "Retro Vinyl Session", artist: "Jelly DJ", source: "Manual" }),
+      });
+      const d = await r.json();
+      if (d.music) updateMusicDeck(d.music);
+    }
+    async function stopManualMusic() {
+      const r = await fetch("/api/music", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ playing: false }),
+      });
+      const d = await r.json();
+      if (d.music) updateMusicDeck(d.music);
+    }
+    async function musicAction(action) {
+      await fetch("/api/music", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+    }
     async function toggleCameraPower() {
       camPowered = !camPowered;
       $("camPowerBtn").textContent = camPowered ? "📷 Cam: ON" : "📷 Cam: OFF";

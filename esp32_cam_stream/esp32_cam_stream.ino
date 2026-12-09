@@ -66,7 +66,8 @@ enum FaceState {
   FACE_RECORDING = 8,
   FACE_BLUSH = 9,
   FACE_ANGRY = 10,
-  FACE_BLINK = 11
+  FACE_BLINK = 11,
+  FACE_MUSIC = 12
 };
 
 static SPIClass tftSPI(HSPI);
@@ -156,6 +157,8 @@ void drawCuteFace(uint32_t tick) {
     eyeCol = 0xFA2D; // warm coral-pink
   else if (st == FACE_ANGRY)
     eyeCol = 0xF800;
+  else if (st == FACE_MUSIC)
+    eyeCol = 0xFD20; // warm amber/gold lo-fi
   else if (st == FACE_SLEEPY || st == FACE_SLEEPING)
     eyeCol = 0x5AEB;
   else if (st == FACE_RECORDING)
@@ -201,7 +204,33 @@ void drawCuteFace(uint32_t tick) {
                    ((tick % 58) > 54));
   bool doWink = (st == FACE_IDLE && idleMood == 3 && (tick % 35) < 22);
 
-  if (st == FACE_SLEEPING) {
+  if (st == FACE_MUSIC) {
+    // Style 2: Spinning pixel vinyl records as eyes + floating music notes
+    int bob = (int)(sinf(tick * 0.35f) * 3.0f);
+    int cxL = lx + ew / 2;
+    int cxR = rx + ew / 2;
+    int cy = ey + eh / 2 + bob;
+    int rOuter = 20;
+    float ang = tick * 0.32f;
+    for (int side = 0; side < 2; side++) {
+      int cx = (side == 0) ? cxL : cxR;
+      c.fillCircle(cx, cy, rOuter, 0x2104); // dark vinyl disc
+      c.drawCircle(cx, cy, rOuter, 0xFD20); // warm amber rim
+      c.drawCircle(cx, cy, 14, 0x6B4D);     // vinyl groove
+      c.fillCircle(cx, cy, 7, 0xFD20);      // amber label
+      c.fillCircle(cx, cy, 2, ST77XX_BLACK);// spindle hole
+      int gx = cx + (int)(cosf(ang + side * 1.5f) * 12.0f);
+      int gy = cy + (int)(sinf(ang + side * 1.5f) * 12.0f);
+      c.fillCircle(gx, gy, 2, 0xFFE0);      // spinning highlight
+    }
+    int nOff = (tick / 2) % 14;
+    c.setTextColor(0xFFE0);
+    c.setTextSize(1);
+    c.setCursor(8, 18 - nOff);
+    c.print("\x0E");
+    c.setCursor(144, 22 - ((nOff + 7) % 14));
+    c.print("\x0D");
+  } else if (st == FACE_SLEEPING) {
     c.fillRoundRect(lx, ey + 20, ew, 6, 3, eyeCol);
     c.fillRoundRect(rx, ey + 20, ew, 6, 3, eyeCol);
     int zOff = (tick / 3) % 18;
@@ -211,6 +240,15 @@ void drawCuteFace(uint32_t tick) {
     c.print("z");
     c.setCursor(135, 16 - ((zOff + 6) % 18));
     c.print("Z");
+  } else if (st == FACE_MUSIC) {
+    // Happy vibing smile + warm amber VU meter bars along the bottom
+    c.fillRoundRect(mx - 18, my - 6, 36, 12, 6, 0xFD20);
+    c.fillRect(mx - 18, my - 9, 36, 6, ST77XX_BLACK);
+    for (int b = 0; b < 10; b++) {
+      int bh = 3 + (int)(fabsf(sinf(tick * 0.45f + b * 0.7f)) * 12.0f);
+      uint16_t bCol = (bh > 11) ? 0xF800 : (bh > 7 ? 0xFFE0 : 0xFD20);
+      c.fillRect(10 + b * 14, TFT_H - bh - 2, 10, bh, bCol);
+    }
   } else if (st == FACE_HAPPY || (st == FACE_IDLE && idleMood == 5)) {
     // Thick bold ^ ^ happy arches
     drawThickLine(c, lx, ey + 24, lx + ew / 2, ey + 5, eyeCol, 6);
@@ -326,6 +364,15 @@ void drawCuteFace(uint32_t tick) {
     c.fillCircle(mx, my, yawnR, eyeCol);
   } else if (st == FACE_SLEEPING) {
     c.fillRoundRect(mx - 10, my, 20, 4, 2, eyeCol);
+  } else if (st == FACE_MUSIC) {
+    // Happy vibing smile + warm amber VU meter bars along the bottom
+    c.fillRoundRect(mx - 18, my - 6, 36, 12, 6, 0xFD20);
+    c.fillRect(mx - 18, my - 9, 36, 6, ST77XX_BLACK);
+    for (int b = 0; b < 10; b++) {
+      int bh = 3 + (int)(fabsf(sinf(tick * 0.45f + b * 0.7f)) * 12.0f);
+      uint16_t bCol = (bh > 11) ? 0xF800 : (bh > 7 ? 0xFFE0 : 0xFD20);
+      c.fillRect(10 + b * 14, TFT_H - bh - 2, 10, bh, bCol);
+    }
   } else if (st == FACE_HAPPY || (st == FACE_IDLE && idleMood == 5)) {
     c.fillRoundRect(mx - 22, my - 4, 44, 16, 8, eyeCol);
     c.fillRect(mx - 22, my - 7, 44, 8, ST77XX_BLACK);
@@ -790,7 +837,9 @@ void setFaceStateByName(const String &name) {
     faceState = FACE_BLINK;
     faceRevertTarget = FACE_IDLE;
     faceRevertAtMs = millis() + 1600;
-  } else if (s == "RANDOM") {
+  } else if (s == "MUSIC")
+    faceState = FACE_MUSIC;
+  else if (s == "RANDOM") {
     FaceState choices[] = {FACE_IDLE, FACE_HAPPY, FACE_BLUSH, FACE_ANGRY,
                            FACE_THINKING};
     faceState = choices[esp_random() % 5];
@@ -905,6 +954,7 @@ const char *faceStateName() {
   case FACE_BLUSH: return "BLUSH";
   case FACE_ANGRY: return "ANGRY";
   case FACE_BLINK: return "BLINK";
+  case FACE_MUSIC: return "MUSIC";
   default: return "IDLE";
   }
 }
