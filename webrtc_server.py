@@ -20,6 +20,7 @@ from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
 from av import VideoFrame
 from PIL import Image
 
+from peer import EspPeer, HDR, T_MIC, T_PING, T_PONG, T_STATUS, T_VIDEO, pack_frame
 from orchestrator import (
     CAPTURES_DIR,
     CONVO_HISTORY,
@@ -107,6 +108,7 @@ class WebSocketSource:
         self.frame_seq = 0
         self.cond = asyncio.Condition()
         self.ws: web.WebSocketResponse | None = None
+        self.peer: EspPeer | None = None
         self._loop = loop
         self._mic_event = asyncio.Event()
         self._mic_pcm: bytes = b""
@@ -122,11 +124,10 @@ class WebSocketSource:
 
     async def send_command_async(self, cmd: str) -> bool:
         for _ in range(15):
-            ws = self.ws
-            if ws and not ws.closed:
+            peer = self.peer
+            if peer and not peer.ws.closed:
                 try:
-                    async with self._send_lock:
-                        await ws.send_str(cmd.strip())
+                    peer.send_ctrl(cmd)
                     return True
                 except Exception:
                     return False
@@ -134,19 +135,16 @@ class WebSocketSource:
         return False
 
     async def play_pcm_async(self, pcm: bytes) -> bool:
-        ws = self.ws
-        if not pcm or not ws or ws.closed:
+        peer = self.peer
+        if not pcm or not peer or peer.ws.closed:
             return False
         try:
-            async with self._send_lock:
-                await ws.send_str("AUDIO_START")
-                for i in range(0, len(pcm), 16384):
-                    chunk = pcm[i : i + 16384]
-                    if len(chunk) & 1:
-                        chunk = chunk[:-1]
-                    if chunk:
-                        await ws.send_bytes(b"\x55\xaa" + chunk)
-                await ws.send_str("AUDIO_END")
+            for i in range(0, len(pcm), 640):
+                chunk = pcm[i : i + 640]
+                if len(chunk) & 1:
+                    chunk = chunk[:-1]
+                if chunk:
+                    peer.send_tts(chunk)
             return True
         except Exception:
             return False
@@ -186,13 +184,33 @@ class WebSocketSource:
         if expected and request.query.get("token", "") != expected:
             return web.Response(status=401, text="Unauthorized")
 
-        ws = web.WebSocketResponse(max_msg_size=512 * 1024, heartbeat=20)
+        ws = web.WebSocketResponse(max_msg_size=2 ** 20, heartbeat=15)
         await ws.prepare(request)
         if self.ws and not self.ws.closed:
             await self.ws.close()
         self.ws = ws
-        peer = request.headers.get("X-Forwarded-For", request.remote)
-        log.info("ESP32 connected over WSS from %s", peer)
+        peer = EspPeer(ws)
+        self.peer = peer
+        wtask = asyncio.create_task(peer.writer())
+        remote_ip = request.headers.get("X-Forwarded-For", request.remote)
+        log.info("ESP32 connected over WS from %s", remote_ip)
+
+        def _apply_status(payload: dict) -> None:
+            if isinstance(payload, dict) and payload.get("type") == "esp_status":
+                self.esp_state = {
+                    "tft": payload.get("tft", "FACE"),
+                    "face": payload.get("face", "IDLE"),
+                    "echo": bool(payload.get("echo", False)),
+                    "vflip": bool(payload.get("vflip", True)),
+                    "hmirror": bool(payload.get("hmirror", False)),
+                    "cam": bool(payload.get("cam", True)),
+                    "link": payload.get("link", ""),
+                    "reset_reason": payload.get("reset_reason", ""),
+                    "uptime_s": payload.get("uptime_s", 0),
+                    "rtt_ms": payload.get("rtt_ms", -1),
+                    "ip": payload.get("ip", ""),
+                    "cmd": payload.get("cmd", ""),
+                }
 
         try:
             async for msg in ws:
@@ -206,31 +224,41 @@ class WebSocketSource:
                             self.latest_jpeg = data
                             self.frame_seq += 1
                             self.cond.notify_all()
+                    elif len(data) >= HDR.size:
+                        t, _, seq, _ = HDR.unpack_from(data)
+                        body = data[HDR.size:]
+                        if t == T_VIDEO and body.startswith(b"\xff\xd8"):
+                            async with self.cond:
+                                self.latest_jpeg = body
+                                self.frame_seq += 1
+                                self.cond.notify_all()
+                        elif t == T_MIC:
+                            self._mic_pcm = body
+                            self._mic_event.set()
+                        elif t == T_STATUS:
+                            try:
+                                _apply_status(json.loads(body.decode("utf-8")))
+                            except Exception:
+                                pass
+                        elif t == T_PING:
+                            await ws.send_bytes(pack_frame(T_PONG, body, seq))
                 elif msg.type == aiohttp.WSMsgType.TEXT:
                     try:
-                        payload = json.loads(msg.data)
-                        if isinstance(payload, dict) and payload.get("type") == "esp_status":
-                            self.esp_state = {
-                                "tft": payload.get("tft", "FACE"),
-                                "face": payload.get("face", "IDLE"),
-                                "echo": bool(payload.get("echo", False)),
-                                "vflip": bool(payload.get("vflip", True)),
-                                "hmirror": bool(payload.get("hmirror", False)),
-                                "cam": bool(payload.get("cam", True)),
-                                "link": payload.get("link", ""),
-                                "reset_reason": payload.get("reset_reason", ""),
-                                "uptime_s": payload.get("uptime_s", 0),
-                                "ip": payload.get("ip", ""),
-                                "cmd": payload.get("cmd", ""),
-                            }
+                        _apply_status(json.loads(msg.data))
                     except Exception:
                         log.info("ESP32 WS msg: %s", msg.data)
                 elif msg.type == aiohttp.WSMsgType.ERROR:
                     log.warning("ESP32 WS error: %s", ws.exception())
         finally:
+            wtask.cancel()
+            try:
+                await wtask
+            except asyncio.CancelledError:
+                pass
             if self.ws is ws:
                 self.ws = None
-            log.info("ESP32 WSS disconnected")
+                self.peer = None
+            log.info("ESP32 WS disconnected")
         return ws
 
 

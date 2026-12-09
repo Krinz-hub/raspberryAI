@@ -24,6 +24,16 @@
 #define FUNNEL_DEFAULT_HOST "raspberrypi-1.tailc8c1f6.ts.net"
 #define FUNNEL_WS_PORT 443
 
+#define WS_T_VIDEO  1
+#define WS_T_MIC    2
+#define WS_T_TTS    3
+#define WS_T_STATUS 4
+#define WS_T_CMD    5
+#define WS_T_PING   6
+#define WS_T_PONG   7
+#define WS_T_FLUSH  8
+#define WS_T_MUSIC  9
+
 // Primary camera pinout: ESP32-S3-EYE / Freenove ESP32-S3 WROOM N16R8
 struct CamPins {
   int pwdn, reset, xclk, siod, sioc;
@@ -560,7 +570,42 @@ static volatile size_t audioTail = 0;
 static volatile unsigned long lastAudioRxMs = 0;
 static volatile bool audioReceiving = false;
 static volatile bool audioReadyToPlay = false;
+static volatile bool audioFlushReq = false;
+static volatile int32_t g_rttMs = -1;
+static unsigned long lastPingMs = 0;
+static uint16_t wsVideoSeq = 0;
+static uint8_t *wsTxBuf = nullptr;
 static SemaphoreHandle_t audioRingMutex = nullptr;
+
+inline void wsWriteHdr(uint8_t *b, uint8_t type, uint16_t seq, uint8_t flags = 0) {
+  uint32_t ts = (uint32_t)millis();
+  b[0] = type;
+  b[1] = flags;
+  b[2] = seq & 0xFF;
+  b[3] = (seq >> 8) & 0xFF;
+  b[4] = ts & 0xFF;
+  b[5] = (ts >> 8) & 0xFF;
+  b[6] = (ts >> 16) & 0xFF;
+  b[7] = (ts >> 24) & 0xFF;
+}
+
+void wsSendFrame(uint8_t type, const uint8_t *payload, size_t len, uint16_t seq = 0) {
+  if (!wsConnected)
+    return;
+  if (len <= 512) {
+    uint8_t smallBuf[8 + 512];
+    wsWriteHdr(smallBuf, type, seq);
+    if (len && payload)
+      memcpy(smallBuf + 8, payload, len);
+    webSocket.sendBIN(smallBuf, 8 + len);
+    return;
+  }
+  if (wsTxBuf && len <= 65536) {
+    wsWriteHdr(wsTxBuf, type, seq);
+    memcpy(wsTxBuf + 8, payload, len);
+    webSocket.sendBIN(wsTxBuf, 8 + len);
+  }
+}
 
 void audioRingPush(const uint8_t *data, size_t len) {
   if (!audioRing || !audioRingMutex || len == 0)
@@ -585,6 +630,15 @@ void audioPlayTask(void *param) {
   for (;;) {
     if (!audioReady || !audioRing || !audioRingMutex) {
       vTaskDelay(pdMS_TO_TICKS(20));
+      continue;
+    }
+    if (audioFlushReq) {
+      if (xSemaphoreTake(audioRingMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+        audioTail = audioHead;
+        audioFlushReq = false;
+        playing = false;
+        xSemaphoreGive(audioRingMutex);
+      }
       continue;
     }
     size_t avail = 0;
@@ -1068,9 +1122,10 @@ void sendWsStatus(const String &lastCmd) {
                 ",\"link\":\"" + (g_link == LINK_LAN ? "LAN" : "FUNNEL") + "\"" +
                 ",\"reset_reason\":\"" + resetReasonStr() + "\"" +
                 ",\"uptime_s\":" + String(millis() / 1000) +
+                ",\"rtt_ms\":" + String(g_rttMs) +
                 ",\"ip\":\"" + WiFi.localIP().toString() + "\"" +
                 ",\"cmd\":\"" + lastCmd + "\"}";
-  webSocket.sendTXT(json);
+  wsSendFrame(WS_T_STATUS, (const uint8_t *)json.c_str(), json.length());
 }
 
 void recalibrateHardware() {
@@ -1112,6 +1167,26 @@ void onWsEvent(WStype_t type, uint8_t *payload, size_t length) {
   } else if (type == WStype_BIN) {
     if (length > 2 && payload[0] == 0x55 && payload[1] == 0xAA) {
       audioRingPush(payload + 2, length - 2);
+      audioReadyToPlay = true;
+    } else if (length >= 8) {
+      uint8_t msgType = payload[0];
+      const uint8_t *body = payload + 8;
+      size_t bodyLen = length - 8;
+      if (msgType == WS_T_CMD && bodyLen > 0) {
+        String cmd((const char *)body, bodyLen);
+        cmd.trim();
+        if (cmd.length() > 0)
+          handleSerialCommand(cmd);
+      } else if (msgType == WS_T_TTS && bodyLen > 0) {
+        audioRingPush(body, bodyLen);
+        audioReadyToPlay = true;
+      } else if (msgType == WS_T_FLUSH) {
+        audioFlushReq = true;
+      } else if (msgType == WS_T_PONG && bodyLen >= 4) {
+        uint32_t sentMs = (uint32_t)body[0] | ((uint32_t)body[1] << 8) |
+                          ((uint32_t)body[2] << 16) | ((uint32_t)body[3] << 24);
+        g_rttMs = (int32_t)((uint32_t)millis() - sentMs);
+      }
     }
   }
 }
@@ -1192,6 +1267,7 @@ void setup() {
   cameraEnabled = initBestCamera();
 
   audioRing = (uint8_t *)ps_malloc(AUDIO_RING_SIZE);
+  wsTxBuf = (uint8_t *)ps_malloc(65536 + 8);
   audioRingMutex = xSemaphoreCreateMutex();
   initAudio();
   xTaskCreatePinnedToCore(audioPlayTask, "audioPlay", 4096, nullptr, 2, nullptr, 1);
@@ -1368,7 +1444,7 @@ void sendSerialMicPcm(int sec) {
   if (wsConnected) {
     uint8_t *wsPkt = (uint8_t *)ps_malloc(8 + dataBytes);
     if (wsPkt) {
-      memcpy(wsPkt, header, 8);
+      wsWriteHdr(wsPkt, WS_T_MIC, 0);
       memcpy(wsPkt + 8, pcm, dataBytes);
       webSocket.sendBIN(wsPkt, 8 + dataBytes);
       free(wsPkt);
@@ -1468,7 +1544,7 @@ void handleSerialCommand(const String &cmd) {
       camera_fb_t *fb = esp_camera_fb_get();
       if (fb) {
         if (fb->len <= 65536) {
-          webSocket.sendBIN(fb->buf, fb->len);
+          wsSendFrame(WS_T_VIDEO, fb->buf, fb->len, wsVideoSeq++);
         }
         esp_camera_fb_return(fb);
       }
@@ -1578,6 +1654,13 @@ void loop() {
   if (funnelHost.length() > 0 || g_link == LINK_LAN) {
     webSocket.loop();
   }
+  if (wsConnected && millis() - lastPingMs >= 2000) {
+    lastPingMs = millis();
+    uint32_t nowMs = (uint32_t)millis();
+    uint8_t p[4] = {(uint8_t)(nowMs & 0xFF), (uint8_t)((nowMs >> 8) & 0xFF),
+                    (uint8_t)((nowMs >> 16) & 0xFF), (uint8_t)((nowMs >> 24) & 0xFF)};
+    wsSendFrame(WS_T_PING, p, 4);
+  }
 
   while (Serial.available()) {
     String cmd = Serial.readStringUntil('\n');
@@ -1645,7 +1728,7 @@ void loop() {
       if (needWsFrame && fb->len <= 65536) {
         lastWsFrameMs = millis();
         webSocket.loop();
-        webSocket.sendBIN(fb->buf, fb->len);
+        wsSendFrame(WS_T_VIDEO, fb->buf, fb->len, wsVideoSeq++);
         webSocket.loop();
       }
       esp_camera_fb_return(fb);
