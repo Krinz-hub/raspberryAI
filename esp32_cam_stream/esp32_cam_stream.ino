@@ -140,11 +140,10 @@ void drawMusicScreen(GFXcanvas16 &c, uint32_t tick) {
   drawThickLine(c, 62, 16, 52, 44, 0xC618, 2);
   c.fillCircle(62, 16, 4, 0xFD20);
 
-  // Right side: NOW PLAYING + Song Name + Artist
-  c.fillRoundRect(72, 12, 76, 13, 3, 0xFD20);
-  c.setTextColor(ST77XX_BLACK);
+  // Right side: NOW PLAYING (golden text, no box) + Song Name + Artist
+  c.setTextColor(0xFFE0);
   c.setTextSize(1);
-  c.setCursor(77, 15);
+  c.setCursor(72, 15);
   c.print("NOW PLAYING");
 
   c.setTextWrap(false);
