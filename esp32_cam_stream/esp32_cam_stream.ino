@@ -120,11 +120,77 @@ void drawStarSparkle(GFXcanvas16 &c, int cx, int cy, int r, uint16_t col) {
   c.fillCircle(cx, cy, 2, ST77XX_WHITE);
 }
 
+static String musicTitle = "Retro Vinyl";
+static String musicArtist = "Jelly DJ";
+
+void drawMusicScreen(GFXcanvas16 &c, uint32_t tick) {
+  // Design A: Classic Vinyl Turntable + Song Ticker + Blue/Green VU Equalizer (no face)
+  int cx = 36, cy = 48, rOuter = 29;
+  float ang = tick * 0.28f;
+  c.fillCircle(cx, cy, rOuter, 0x18E3);      // dark vinyl body
+  c.drawCircle(cx, cy, rOuter, 0xFD20);      // warm amber rim
+  c.drawCircle(cx, cy, 22, 0x528A);          // groove 1
+  c.drawCircle(cx, cy, 16, 0x528A);          // groove 2
+  c.fillCircle(cx, cy, 10, 0xFD20);          // amber center label
+  c.fillCircle(cx, cy, 3, ST77XX_BLACK);     // spindle hole
+  int gx = cx + (int)(cosf(ang) * 19.0f);
+  int gy = cy + (int)(sinf(ang) * 19.0f);
+  c.fillCircle(gx, gy, 2, 0xFFE0);           // rotating highlight
+  // Tonearm resting on disc
+  drawThickLine(c, 62, 16, 52, 44, 0xC618, 2);
+  c.fillCircle(62, 16, 4, 0xFD20);
+
+  // Right side: NOW PLAYING + Song Name + Artist
+  c.fillRoundRect(72, 12, 76, 13, 3, 0xFD20);
+  c.setTextColor(ST77XX_BLACK);
+  c.setTextSize(1);
+  c.setCursor(77, 15);
+  c.print("NOW PLAYING");
+
+  c.setTextWrap(false);
+  String t = musicTitle.length() ? musicTitle : String("Retro Vinyl");
+  String visTitle = t;
+  if (t.length() > 13) {
+    String pad = t + "   •   ";
+    int off = (tick / 5) % pad.length();
+    visTitle = (pad + pad).substring(off, off + 13);
+  }
+  c.setTextColor(ST77XX_WHITE);
+  c.setTextSize(1);
+  c.setCursor(72, 34);
+  c.print(visTitle);
+
+  String a = musicArtist.length() ? musicArtist : String("Jelly DJ");
+  if (a.length() > 13) a = a.substring(0, 12) + ".";
+  c.setTextColor(0xFD20);
+  c.setCursor(72, 49);
+  c.print(a);
+
+  // Bottom: Blue & Green 10-bar VU Equalizer
+  for (int b = 0; b < 10; b++) {
+    int bh = 4 + (int)(fabsf(sinf(tick * 0.42f + b * 0.68f)) * 26.0f);
+    int x = 10 + b * 14;
+    for (int seg = 0; seg < bh; seg += 4) {
+      uint16_t sCol = (seg >= 18) ? 0x07E0 : ((seg >= 10) ? 0x07FF : 0x041F);
+      c.fillRect(x, TFT_H - 6 - seg, 10, 3, sCol);
+    }
+  }
+}
+
 void drawCuteFace(uint32_t tick) {
   if (!faceCanvas)
     return;
   GFXcanvas16 &c = *faceCanvas;
   c.fillScreen(ST77XX_BLACK);
+
+  if (faceState == FACE_MUSIC) {
+    drawMusicScreen(c, tick);
+    tft.startWrite();
+    tft.setAddrWindow(0, 0, TFT_W, TFT_H);
+    tft.writePixels(c.getBuffer(), TFT_W * TFT_H);
+    tft.endWrite();
+    return;
+  }
 
   static const uint16_t RAINBOW[] = {
       0x07FF, // Neon Cyan
@@ -1245,6 +1311,20 @@ void sendSerialMicPcm(int sec) {
 void handleSerialCommand(const String &cmd) {
   if (cmd != "STREAM" && cmd != "STOP") {
     lastActivityMs = millis();
+  }
+  if (cmd.startsWith("TRACK:")) {
+    String rest = cmd.substring(6);
+    int sep = rest.indexOf('|');
+    if (sep >= 0) {
+      musicTitle = rest.substring(0, sep);
+      musicArtist = rest.substring(sep + 1);
+    } else {
+      musicTitle = rest;
+      musicArtist = "";
+    }
+    musicTitle.trim();
+    musicArtist.trim();
+    return;
   }
   if (cmd == "STREAM") {
     serialStreamMode = true;

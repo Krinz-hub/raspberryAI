@@ -1014,6 +1014,7 @@ async def api_music(request: web.Request) -> web.Response:
             "art_url": str(body.get("art_url", "")),
             "source": str(body.get("source", "Manual")),
         }
+        await _send_esp_cmd(source, f"TRACK:{st['music']['title']}|{st['music']['artist']}")
         await _send_esp_cmd(source, "FACE:MUSIC")
     else:
         st["music"] = {"playing": False, "title": "", "artist": "", "art_url": "", "source": ""}
@@ -1027,6 +1028,7 @@ async def music_watch_loop(app: web.Application) -> None:
     source = app["source"]
     st = app["state"]
     was_playing = False
+    last_track = ""
     while True:
         try:
             await asyncio.sleep(2.5)
@@ -1035,10 +1037,14 @@ async def music_watch_loop(app: web.Application) -> None:
                 continue
             info = await loop.run_in_executor(None, _query_now_playing)
             st["music"] = info
-            if info["playing"] and not was_playing:
+            track_key = f"{info.get('title','')}|{info.get('artist','')}"
+            if info["playing"] and (not was_playing or track_key != last_track):
+                last_track = track_key
+                await _send_esp_cmd(source, f"TRACK:{track_key}")
                 await _send_esp_cmd(source, "FACE:MUSIC")
                 st["last_event"] = f"Now Playing: {info['title']} - {info['artist']}"
             elif not info["playing"] and was_playing:
+                last_track = ""
                 await _send_esp_cmd(source, "FACE:IDLE")
             was_playing = info["playing"]
         except asyncio.CancelledError:
