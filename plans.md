@@ -1,93 +1,110 @@
-# Jelly AI Lab — Project Audit, Hardware Spec & Architecture (`plans.md`)
+# Jelly AI Lab — Complete Project Audit, Evolution, Hardware & Architecture (`plans.md`)
 
 ---
 
-## 1. Concept & Vision (What We Are Building)
-**Jelly AI Lab** is an interactive, edge-AI desktop companion and robotics node built around an **ESP32-S3-CAM** expansion kit paired with a **Raspberry Pi** (or MacBook for local dev) and exposed anywhere via **Tailscale Funnel HTTPS/WSS**.
+## 1. Concept & Vision (What We Set Out to Build)
+**Jelly AI Lab** (`resbarry-ai-lab`) is a self-hosted, 100% local AI desktop companion and wireless robotics platform built on an **ESP32-S3-CAM** expansion kit and a **Raspberry Pi** (with full wired MacBook dev support), accessible over **Tailscale Funnel HTTPS/WSS**.
 
-### Core Capabilities
-1. **Expressive Robot Face (`1.8" ST7735 TFT`):** Animated `160x128` face with organic idle moods, task-scheduled expressions (`IDLE`, `LISTENING`, `THINKING`, `SCANNING`, `SPEAKING`, `HAPPY`, `BLUSH`, `ANGRY`, `BLINK`, `SLEEPY`, `SLEEPING`, `RANDOM`), and automatic audio-synced mouth animations.
-2. **Retro Vinyl Music Companion (`FACE:MUSIC`):** Automatically detects playback from Spotify, Apple Music, or YouTube (`osascript` on macOS, `playerctl` on Raspberry Pi), switches the Web UI to a warm amber **Retro Vinyl / Cassette Deck** with Blue/Green VU meters, switches the TFT to **Design A** (spinning vinyl disc + tonearm, golden `NOW PLAYING`, scrolling song title + artist, Blue/Green 10-bar equalizer — no robot face), and streams system audio directly to the ESP32 speaker over LAN UDP.
-3. **100% Local Voice & AI Agent:** Hands-free `"Jelly"` wake word + push-to-talk via the onboard **INMP441** mic → `faster-whisper` (`tiny.en`) STT → instant hardware/voice command router + local **Ollama (`qwen2.5:0.5b`)** LLM (no cloud required) → `espeak-ng` / `piper` / `say` TTS → playback on the onboard **MAX98357A** speaker.
-4. **Live Camera & Capture Portal:** Dual-mode video (low-latency USB-Serial up to ~28 FPS or Tailscale Funnel WSS/MJPEG), direct low-latency `QQVGA` camera preview on the ESP32 TFT (`TFT_CAM`), on-demand high-res `SNAP` photo capture with Web Gallery/Lightbox download & delete, and hardware `CAM_OFF`/`CAM_ON` power saving.
+### Core Pillars
+1. **Expressive On-Device Personality (`1.8" ST7735 TFT`):** Animated `160x128` face with organic idle moods (`IDLE`, `HAPPY`, `BLUSH`, `ANGRY`, `BLINK`, `LISTENING`, `THINKING`, `SCANNING`, `SPEAKING`, `SLEEPY`, `SLEEPING`, `RANDOM`), task-scheduled reversions, and exact audio-synced mouth movement.
+2. **Retro Vinyl Music Companion (`Design A` + `Style 2` Web UI):** Automatically detects music from **Spotify**, **Apple Music**, **YouTube / YouTube Music**, or **VLC** (`osascript` on macOS, `playerctl` on Raspberry Pi), transforms the Web Portal into a warm amber **Retro Vinyl / Cassette Deck**, switches the ESP32 TFT to **Design A** (spinning vinyl disc + tonearm, golden `NOW PLAYING`, scrolling song title + artist, Blue/Green 10-bar VU equalizer — no robot face), and streams system audio directly to the ESP32 speaker over LAN `UDP :8888`.
+3. **100% Local Voice & AI Agent (Zero Cloud):** Hands-free `"Jelly"` wake word + push-to-talk via the **INMP441** mic → `faster-whisper` (`tiny.en`) STT → instant English/Hinglish hardware command router + local **Ollama (`qwen2.5:0.5b`)** LLM → `espeak-ng` / `piper` / `say` TTS → playback on the **MAX98357A** speaker.
+4. **Dual-Mode Camera & Hardware Control Portal:** Wired USB-Serial (~28 FPS) or wireless Tailscale Funnel WSS, direct 1:1 `QQVGA` camera preview on the ESP32 TFT (`TFT_CAM`), on-demand high-res `SNAP` photo capture with gallery lightbox, sensor calibration (`RECAL`, `CAM_FLIP`, `CAM_MIRROR`), and full camera power-off (`CAM_OFF`) for pure audio/AI workloads.
 
 ---
 
-## 2. Hardware Audit & Pinout
+## 2. Full Project Evolution (From Start to Current State)
 
-### 2.1 Compute & Carrier Hardware
+| Phase | Key Milestones & Commits | What Was Built & Solved |
+|---|---|---|
+| **Phase 1: Core Vision, Audio & Wake Word** | `d4a4426`, `ae32d47`, `5770ee9` | Built ESP32-S3 camera + `1.8" ST7735` TFT + `INMP441` mic + `MAX98357A` speaker firmware, WebRTC/MJPEG bridge (`webrtc_server.py`), `faster-whisper` `"Jelly"` wake-word loop, direct manual command routing, and photo capture + downloadable gallery. |
+| **Phase 2: Wireless Tailscale Funnel** | `83a7125`, `7e36f1a`, `90a6136` | Replaced laptop-tethered serial dependency with `WebSocketsClient::beginSSL` (`wss://raspberrypi-1.tailc8c1f6.ts.net/ws/esp`), automated Tailscale + Funnel + `tara-ai-lab.service` in `setup.sh`, and baked the Funnel host into ESP32 NVS/defaults. |
+| **Phase 3: Robotics HUD & Telemetry** | `8b20834`, `47041dd`, `2bd75df` | Upgraded `index.html` with glassmorphic HUD, flip/fullscreen controls, visual gallery + lightbox (`DELETE /api/captures/{name}`), `/api/speak`, activity log; fixed WSS frame flooding latency; preserved direct `TFT_CAM` view during speech; added live `esp_status` JSON reporting back to Pi. |
+| **Phase 4: 100% Local LLM & Voice System** | `e6b11ce`, `d4cf807`, `e246088`, `ba73c25`, `7b77c9a`, `0803eb4` | Enabled local **Ollama (`qwen2.5:0.5b`)** by default in `orchestrator.py` and `setup.sh` (with `llama-server` auto-repair and safe `systemd` fallbacks); enabled default `WAKE_WORD=1` + `/api/listen` push-to-talk; added `FACE:BLINK` and unified English/Hinglish voice command routing; removed 30s video clip recording (`e88dc53`). |
+| **Phase 5: Latency, Audio & Task Sync** | `2b6ad02`, `4ff067b`, `e3d4f8e`, `cca9045`, `5ce1b72`, `676896d`, `864db80`, `9482f7c` | Slashed `TFT_CAM` latency via `QQVGA` (`160x120`) 1:1 decode, internal DRAM buffers, and `xTaskNotifyGive`; added `RECAL`/`CAM_FLIP`/`CAM_MIRROR`; added `espeak-ng` TTS + `60.0` RMS Whisper threshold; added `256 KB` PSRAM audio jitter ring buffer + `AUDIO_START`..`AUDIO_END` whole-sentence buffering; added `CAM_OFF`/`CAM_ON`; synced `SPEAKING` → `HAPPY` → `IDLE` & `SLEEPY`/`SLEEPING` timers on ESP32. |
+| **Phase 6: Wired 28 FPS & Audio Routing** | `b89d6aa`, `0ae020e`, `f46e5b2`, `0a178e1`, `d469492` | Verified native USB (`CDCOnBoot=cdc`, `/dev/cu.usbmodem101`) vs UART (`CDCOnBoot=default`, `/dev/cu.usbmodem5D4D1033641`) and boosted UART0 to `2000000` baud (`IOSSIOSPEED`) + `QVGA q22` for **~25.5–28 FPS**; auto-started local WebRTC video on `127.0.0.1:8080`. |
+| **Phase 7: Retro Vinyl Music Mode** | `61b2ce5`, `1c90c84`, `fe92a8e`, `f1ac4d9`, `06581a5`, `63ee818`, `7144598`, `277f118`, `abd8b85` | Built **Style 2** Retro Vinyl Web UI + **Design A** face-free TFT screen (spinning vinyl + tonearm, golden `NOW PLAYING`, scrolling title + artist, Blue/Green VU bars); added Spotify/Apple Music/Chrome & Safari YouTube/`playerctl` detection + `TRACK:` sync; added live `BlackHole 2ch` (Mac) and `parec @DEFAULT_MONITOR@` (Pi) → ESP32 `UDP :8888` speaker streaming. |
+
+---
+
+## 3. Hardware Audit & Pinout
+
+### 3.1 Core Boards & Peripherals
 - **MCU:** ESP32-S3-CAM (`QFN56 rev v0.2`, `16 MB Flash`, `8 MB OPI PSRAM`, Dual-Core 240 MHz, Wi-Fi + BLE 5.0).
-  - *Note:* ESP32-S3 has **no Classic Bluetooth (BR/EDR A2DP)**, so wireless audio streaming uses Wi-Fi (`WSS` / `UDP 8888`).
+  - *Hardware constraint:* ESP32-S3 supports **BLE 5.0 only** (no Classic Bluetooth A2DP sink), so wireless audio uses Wi-Fi (`UDP :8888` / `WSS`).
 - **Carrier Board:** OceanLabz `AI-ESP32-S3 EXPANSION BOARD (OL-264-KIT v1.2)`.
-- **Host Brain:** Raspberry Pi (`raspberrypi-1.tailc8c1f6.ts.net`, 8 GB RAM) running `tara-ai-lab.service` + Ollama + Tailscale Funnel, or MacBook over wired USB-Serial.
+- **Host Server:** Raspberry Pi (`raspberrypi-1.tailc8c1f6.ts.net`, 8 GB RAM) running `tara-ai-lab.service`, `ollama`, and Tailscale Funnel; or MacBook over USB-C.
 
-### 2.2 Verified GPIO Pinout (`esp32_cam_stream.ino`)
+### 3.2 Verified GPIO Map (`esp32_cam_stream.ino`)
 
-| Subsystem | Component | GPIO Pins | Notes |
+| Subsystem | Module | GPIO Pins | Configuration |
 |---|---|---|---|
-| **Camera** | OV2640 (`ESP32S3_EYE` pinout) | `XCLK=15`, `SIOD=4`, `SIOC=5`, `Y9=16`, `Y8=17`, `Y7=18`, `Y6=12`, `Y5=10`, `Y4=8`, `Y3=9`, `Y2=11`, `VSYNC=6`, `HREF=7`, `PCLK=13` | `VGA` for snapshots/Face mode, `QQVGA` (`160x120`) for 1:1 `TFT_CAM`, `QVGA` (`320x240`, q18/q22) for streaming. Can be fully deinit'd via `CAM_OFF`. |
-| **Display** | 1.8" ST7735 `160x128` SPI TFT | `SCK=45`, `MOSI=21`, `CS=3`, `DC=47`, `RST=-1` | `HSPI` at 40 MHz. `RST` (`GPIO20`) & `BL` (`GPIO19`) share USB-JTAG pins, so `TFT_RST=-1` keeps USB-JTAG active. |
-| **Speaker** | MAX98357A I2S Mono Amp | `BCLK=14`, `LRC=46`, `DOUT=41` | `16 kHz`, 16-bit stereo-duplicated output. Fed by `256 KB` PSRAM jitter ring buffer (`audioPlayTask`). |
-| **Microphone** | INMP441 I2S MEMS Mic | `BCLK=2`, `WS=1`, `DIN=42` | `16 kHz` capture (`32-bit` shifted `>> 13` to `16-bit` with DC offset removal). |
+| **Camera** | OV2640 (`ESP32S3_EYE`) | `XCLK=15`, `SIOD=4`, `SIOC=5`, `Y9=16`, `Y8=17`, `Y7=18`, `Y6=12`, `Y5=10`, `Y4=8`, `Y3=9`, `Y2=11`, `VSYNC=6`, `HREF=7`, `PCLK=13` | `VGA` (photos/face), `QQVGA` `160x120` (1:1 `TFT_CAM`), `QVGA` `320x240` (stream). Deinit'd on `CAM_OFF`. |
+| **Display** | 1.8" ST7735 `160x128` TFT | `SCK=45`, `MOSI=21`, `CS=3`, `DC=47`, `RST=-1` | `HSPI` @ 40 MHz. `RST` (`GPIO20`) & `BL` (`GPIO19`) share USB-JTAG pins, so `TFT_RST=-1` preserves USB-JTAG. |
+| **Speaker** | MAX98357A I2S Amp | `BCLK=14`, `LRC=46`, `DOUT=41` | `16 kHz` 16-bit mono→stereo, backed by `256 KB` PSRAM `audioRing` + `audioPlayTask`. |
+| **Microphone** | INMP441 I2S MEMS | `BCLK=2`, `WS=1`, `DIN=42` | `16 kHz` capture (`32-bit >> 13` + DC offset removal). |
 
-### 2.3 Power & USB Port Audit
+### 3.3 Power & USB Port Audit
 - **Two USB-C Ports on ESP32-S3-CAM:**
-  1. **Native USB-Serial/JTAG (`/dev/cu.usbmodem101`):** Requires `USBMode=hwcdc,CDCOnBoot=cdc`. Supports full 12 Mbps USB speed (~28 FPS).
-  2. **UART Bridge (`/dev/cu.usbmodem5D4D1033641`):** Requires `CDCOnBoot=default`. Supports up to `2000000` baud on macOS (`IOSSIOSPEED`).
-- **DC Barrel Jack vs. 5V USB-C:** The barrel jack feeds an onboard step-down regulator (`47uF 35V` caps) requiring **7V–12V (≥2A)**. Supplying 5V to the barrel jack drops below ~4V, lighting LEDs/backlight but causing Wi-Fi brownout loops. For standalone wireless operation, power via **5V USB-C phone charger / power bank** or a **9V–12V barrel adapter**.
+  1. **Native USB (`/dev/cu.usbmodem101`):** Requires `USBMode=hwcdc,CDCOnBoot=cdc` (12 Mbps USB, ~28 FPS).
+  2. **UART Bridge (`/dev/cu.usbmodem5D4D1033641`):** Requires `CDCOnBoot=default` (`2000000` baud via macOS `IOSSIOSPEED`, ~25.5–28 FPS at `QVGA q22`).
+- **DC Barrel Jack vs. 5V USB-C:** Barrel jack feeds an onboard step-down regulator (`47uF 35V` caps) requiring **7V–12V (≥2A)**. Feeding 5V into the barrel jack drops below ~4V, lighting LEDs/backlight while brownout-looping Wi-Fi. Use a **5V USB-C phone charger/power bank** or a **9V–12V DC barrel adapter** for standalone wireless operation.
 
 ---
 
-## 3. System Architecture
+## 4. System Architecture & Interfaces
 
 ```mermaid
 flowchart LR
     subgraph ESP["ESP32-S3-CAM (Edge Node)"]
         CAM["OV2640 Camera"]
-        TFT["1.8in ST7735 TFT\n(Face / Cam / Vinyl Music)"]
+        TFT["1.8in ST7735 TFT\n(Face / Cam / Design A Vinyl)"]
         MIC["INMP441 I2S Mic"]
         SPK["MAX98357A Speaker\n(256KB PSRAM Ring)"]
     end
 
     subgraph HOST["Raspberry Pi / MacBook (webrtc_server.py + orchestrator.py)"]
         WS["WebSocketSource (/ws/esp)\nor SerialSource (USB)"]
-        AI["Wake & Voice Router\n(Whisper STT + Ollama LLM + espeak-ng)"]
+        AI["Local AI Agent\n(Whisper STT + Ollama qwen2.5:0.5b + espeak-ng)"]
         MUS["Music Watcher\n(playerctl / Spotify / YouTube)"]
         UDP["LAN UDP Audio Streamer (:8888)"]
-        WEB["aiohttp Web Server (:8080)\n+ WebRTC / MJPEG"]
+        WEB["aiohttp Server (:8080)\n+ WebRTC / MJPEG"]
     end
 
     UI["Web Portal (index.html)\nhttps://raspberrypi-1.tailc8c1f6.ts.net"]
 
     CAM -->|JPEG Frames / SNAP| WS
     MIC -->|16kHz PCM| WS
-    WS -->|Text Commands & TRACK:| TFT
+    WS -->|Commands & TRACK:| TFT
     WS -->|AUDIO_START..END PCM| SPK
     UDP -->|16kHz Live Music PCM| SPK
-    MUS -->|Track Meta & Audio| UDP
+    MUS -->|System Audio| UDP
     MUS -->|TRACK: & FACE:MUSIC| WS
     WS <--> AI
     WEB <-->|HTTPS / Tailscale Funnel| UI
 ```
 
-### Key Files
-- [esp32_cam_stream.ino](file:///Users/dev/Downloads/esp32%20arduino%20ide/esp32_cam_stream/esp32_cam_stream.ino): Arduino firmware (camera, ST7735 TFT animations + Design A Vinyl screen, I2S audio ring buffer, UDP `:8888` receiver, WSS client, USB-Serial protocol).
-- [webrtc_server.py](file:///Users/dev/Downloads/esp32%20arduino%20ide/webrtc_server.py): `aiohttp` + `aiortc` bridge (`WebSocketSource`, `SerialSource`, `MJPEGSource`, `/api/cmd`, `/api/ask`, `/api/listen`, `/api/speak`, `/api/photo`, `/api/captures`, `/api/music`, `/api/stats`, `esp_wake_loop`, `music_watch_loop`).
-- [orchestrator.py](file:///Users/dev/Downloads/esp32%20arduino%20ide/orchestrator.py): Local AI pipeline (English/Hinglish voice command router, Ollama `qwen2.5:0.5b` tool planner, `faster-whisper` STT, `espeak-ng`/`piper`/`say` TTS, OpenCV Haar-cascade vision fallback).
-- [index.html](file:///Users/dev/Downloads/esp32%20arduino%20ide/index.html): Single-file dark HUD + Retro Vinyl Music Deck portal with WebRTC/MJPEG, face/TFT/audio/calibration controls, activity log, and photo gallery/lightbox.
-- [setup.sh](file:///Users/dev/Downloads/esp32%20arduino%20ide/setup.sh) & [start.sh](file:///Users/dev/Downloads/esp32%20arduino%20ide/start.sh): Idempotent Raspberry Pi installer (`python`, `ffmpeg`, `espeak-ng`, `pulseaudio-utils`, `playerctl`, Tailscale Funnel, Ollama + `qwen2.5:0.5b`, `systemd` unit `tara-ai-lab.service`).
+### 4.1 Repository Files
+- [esp32_cam_stream.ino](file:///Users/dev/Downloads/esp32%20arduino%20ide/esp32_cam_stream/esp32_cam_stream.ino): ESP32-S3 firmware (camera, ST7735 TFT + Design A Vinyl screen, I2S audio ring buffer, UDP `:8888`, WSS client, USB-Serial protocol).
+- [webrtc_server.py](file:///Users/dev/Downloads/esp32%20arduino%20ide/webrtc_server.py): `aiohttp` + `aiortc` server (`WebSocketSource`, `SerialSource`, `MJPEGSource`, APIs, `esp_wake_loop`, `music_watch_loop`, `_music_udp_streamer`).
+- [orchestrator.py](file:///Users/dev/Downloads/esp32%20arduino%20ide/orchestrator.py): Voice command router, local Ollama `qwen2.5:0.5b` planner, `faster-whisper` STT, `espeak-ng`/`piper`/`say` TTS, OpenCV vision fallback.
+- [index.html](file:///Users/dev/Downloads/esp32%20arduino%20ide/index.html): Single-file HUD + Style 2 Retro Vinyl Deck portal with WebRTC/MJPEG, hardware controls, activity log, and photo gallery/lightbox.
+- [setup.sh](file:///Users/dev/Downloads/esp32%20arduino%20ide/setup.sh) & [start.sh](file:///Users/dev/Downloads/esp32%20arduino%20ide/start.sh): Idempotent Raspberry Pi setup (`python`, `ffmpeg`, `espeak-ng`, `pulseaudio-utils`, `playerctl`, Tailscale Funnel, Ollama, `tara-ai-lab.service`).
+
+### 4.2 HTTP & WebSocket Endpoints (`webrtc_server.py`)
+- `GET /` — Serves `index.html` portal.
+- `GET /health` — Stream URL, `has_frame`, `frame_seq`.
+- `GET /ws/esp?token=jelly-lab-2026` — Authenticated WSS transport for ESP32 frames, mic PCM, `esp_status` JSON, commands, and TTS PCM.
+- `GET /stream.mjpg` & `POST /offer` — Low-latency MJPEG & WebRTC video feeds.
+- `POST /api/cmd` — Hardware commands (`TFT_FACE`, `TFT_CAM`, `TFT_OFF`, `FACE:*`, `CHIME`, `BEEP`, `SIREN`, `SCALE`, `ECHO_ON/OFF`, `RECAL`, `CAM_FLIP`, `CAM_MIRROR`, `CAM_ON/OFF`, `SNAP`, `WS_VID_ON/OFF`).
+- `POST /api/ask`, `POST /api/listen`, `POST /api/speak`, `POST /api/wake` — AI text/voice query, 4s ESP32 mic push-to-talk, direct ESP32 TTS, and wake-word toggle.
+- `POST /api/photo`, `GET /api/captures`, `DELETE /api/captures/{name}` — On-demand JPEG snapshot and media gallery management.
+- `POST /api/music` & `GET /api/stats` — Music Mode control/transport (`playpause`, `next`, `prev`) and combined Pi + ESP32 + Music telemetry.
 
 ---
 
-## 4. Audit Findings & Next-Phase Recommendations
-
-### What Is Working Well
-- **Resilient Dual Transport:** Works both wirelessly over Tailscale Funnel (`wss://raspberrypi-1.tailc8c1f6.ts.net/ws/esp`) and wired over USB-Serial (`CDC` or `2000000` baud UART).
-- **Non-Blocking Audio & TFT:** `audioPlayTask` + `256 KB` PSRAM ring buffer decouples network jitter from I2S playback; `tftTask` runs independently on Core 0 with `xTaskNotifyGive` for low-latency `TFT_CAM`.
-- **Whole-Sentence TTS & Task-Synced Faces:** `AUDIO_START`..`AUDIO_END` prevents mid-sentence breaks; `SPEAKING` → `HAPPY` → `IDLE` transitions match actual audio playback.
-
-### Known Gaps & Next-Step Improvements
-1. **LAN UDP Music Requires Same Subnet:** `UDP :8888` audio streaming works when the Raspberry Pi/Mac and ESP32 are on the same local Wi-Fi (`spark-5730`). If the Pi and ESP32 are on different networks, fallback to chunked WSS `0x55 0xAA` or a lightweight HTTP audio stream would be needed.
-2. **USB Port Switching:** Flashing `CDCOnBoot=cdc` targets `/dev/cu.usbmodem101` (native USB), while `CDCOnBoot=default` targets `/dev/cu.usbmodem5D4D1033641` (UART). Standardizing on the native `USB` port (`CDCOnBoot=cdc`) avoids baud-rate bottlenecks.
-3. **Vision Model (`moondream`):** OpenCV face detection works out of the box, but rich object recognition (`"what is in my hand"`) requires pulling a VLM in Ollama (`ollama pull moondream`) on the Raspberry Pi.
-4. **Hardcoded Wi-Fi Credentials:** Wi-Fi SSID/password in `esp32_cam_stream.ino` should eventually move to `Preferences` / captive-portal provisioning for portability across networks.
+## 5. Audit Findings & Next-Phase Recommendations
+1. **LAN UDP Music Requires Same Subnet:** `UDP :8888` streams system music when Pi/Mac and ESP32 share the same Wi-Fi (`spark-5730`). Cross-network music streaming would require a WSS audio stream fallback.
+2. **USB Port Standardization:** Standardizing on the native `USB` port (`/dev/cu.usbmodem101` with `CDCOnBoot=cdc`) gives full 12 Mbps speed without UART baud limits.
+3. **VLM Vision Upgrade:** Pulling `ollama pull moondream` on the Raspberry Pi enables full scene/object recognition beyond OpenCV face detection.
+4. **Wi-Fi Provisioning:** Moving Wi-Fi credentials from compile-time constants in `esp32_cam_stream.ino` to `Preferences` / captive-portal setup will make the hardware portable across networks.
