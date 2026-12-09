@@ -13,7 +13,7 @@ OS_NAME="$(uname -s)"
 echo "==> [1/4] Checking system dependencies ($OS_NAME)..."
 if [ "$OS_NAME" = "Linux" ] && command -v apt-get >/dev/null 2>&1; then
   MISSING_PKGS=()
-  for pkg in python3 python3-venv python3-pip curl ffmpeg espeak-ng pulseaudio-utils; do
+  for pkg in python3 python3-venv python3-pip curl ffmpeg espeak-ng pulseaudio-utils playerctl; do
     if ! dpkg -s "$pkg" >/dev/null 2>&1; then
       MISSING_PKGS+=("$pkg")
     fi
