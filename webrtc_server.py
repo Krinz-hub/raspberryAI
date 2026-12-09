@@ -551,13 +551,69 @@ async def health(request: web.Request) -> web.Response:
     )
 
 
-async def sync_video_state(app: web.Application) -> None:
-    st = app["state"]
+MODES = {
+    "IDLE":  dict(video=False, mic=True,  fps=0,  music=False),
+    "WATCH": dict(video=True,  mic=True,  fps=20, music=False),
+    "VOICE": dict(video=True,  mic=True,  fps=8,  music=False),
+    "MUSIC": dict(video=False, mic=False, fps=0,  music=True),
+}
+
+
+async def _music_ctl(app: web.Application, enable: bool) -> None:
     source = app["source"]
-    if not isinstance(source, WebSocketSource):
-        return
-    want = st.get("video_viewers", 0) > 0 or st.get("vision_needed", False)
-    await _send_esp_cmd(source, "WS_VID_ON" if want else "WS_VID_OFF")
+    if enable:
+        if not app.get("audio_stream_task") or app["audio_stream_task"].done():
+            esp_ip = await asyncio.to_thread(_resolve_esp_ip, source)
+            app["audio_stream_task"] = asyncio.create_task(_music_udp_streamer(esp_ip))
+    else:
+        if app.get("audio_stream_task"):
+            app["audio_stream_task"].cancel()
+            app["audio_stream_task"] = None
+
+
+async def set_mode(app: web.Application, m: str, *, manual: bool = False) -> bool:
+    m = m.upper()
+    if m not in MODES:
+        return False
+    st = app["state"]
+    if manual:
+        st["manual_mode"] = m
+    elif st.get("manual_mode"):
+        return True
+    if st.get("mode") == m and not manual:
+        return True
+    c = MODES[m]
+    st["mode"] = m
+    source = app["source"]
+    if isinstance(source, WebSocketSource) and source.peer and not source.peer.ws.closed:
+        source.peer.send_ctrl(f"FPS:{c['fps']}")
+        source.peer.send_ctrl("WS_VID_ON" if c["video"] else "WS_VID_OFF")
+        source.peer.send_ctrl("MIC_ON" if c["mic"] else "MIC_OFF")
+        source.peer.send_ctrl("CAM_ON" if c["video"] else "CAM_OFF")
+    await _music_ctl(app, c["music"])
+    log.info("Mode -> %s (manual=%s)", m, manual)
+    return True
+
+
+async def recompute_mode(app: web.Application) -> str:
+    st = app["state"]
+    if st.get("manual_mode"):
+        target = st["manual_mode"]
+    elif st.get("music", {}).get("playing"):
+        target = "MUSIC"
+    elif st.get("voice_active"):
+        target = "VOICE"
+    elif st.get("video_viewers", 0) > 0 or st.get("vision_needed", False):
+        target = "WATCH"
+    else:
+        target = "IDLE"
+    if target != st.get("mode"):
+        await set_mode(app, target)
+    return target
+
+
+async def sync_video_state(app: web.Application) -> None:
+    await recompute_mode(app)
 
 
 async def mjpeg_stream(request: web.Request) -> web.StreamResponse:
@@ -636,6 +692,8 @@ async def api_stats(request: web.Request) -> web.Response:
     data["last_event"] = st.get("last_event", "")
     data["last_model"] = st.get("last_model", "Jelly: Idle")
     data["wake_enabled"] = st.get("wake_enabled", False)
+    data["mode"] = st.get("mode", "IDLE")
+    data["video_viewers"] = st.get("video_viewers", 0)
     data["loop_lag_ms"] = st.get("loop_lag_ms", 0.0)
     data["voice_timings"] = st.get("voice_timings", {})
     data["music"] = st.get("music", {"playing": False, "title": "", "artist": "", "art_url": "", "source": ""})
@@ -818,6 +876,16 @@ async def api_cmd(request: web.Request) -> web.Response:
         "FACE:SPEAKING", "FACE:HAPPY", "FACE:SLEEPY", "FACE:SLEEPING",
         "FACE:RECORDING", "FACE:BLUSH", "FACE:ANGRY", "FACE:BLINK", "FACE:MUSIC", "FACE:RANDOM",
     }
+    if cmd == "MODE:AUTO":
+        request.app["state"].pop("manual_mode", None)
+        mode = await recompute_mode(request.app)
+        return web.json_response({"ok": True, "cmd": cmd, "mode": mode})
+    if cmd.startswith("MODE:"):
+        target = cmd.split(":", 1)[1].strip().upper()
+        if target not in MODES:
+            return web.json_response({"ok": False, "error": "invalid mode"}, status=400)
+        await set_mode(request.app, target, manual=True)
+        return web.json_response({"ok": True, "cmd": cmd, "mode": target})
     if cmd not in allowed and not (cmd.startswith("FPS:") or cmd.startswith("Q:")):
         return web.json_response({"ok": False, "error": "invalid cmd"}, status=400)
     ok = await _send_esp_cmd(request.app["source"], cmd)
@@ -854,6 +922,8 @@ async def process_jelly_query(
     source = app["source"]
     st = app["state"]
     st["busy"] = True
+    st["voice_active"] = True
+    await recompute_mode(app)
     try:
         await _send_esp_cmd(source, "FACE:THINKING")
         routed = route_fast_command(text)
@@ -966,6 +1036,8 @@ async def process_jelly_query(
         return {"ok": True, "tool": tool, "model": model, "reply": reply}
     finally:
         st["busy"] = False
+        st["voice_active"] = False
+        await recompute_mode(app)
 
 
 async def api_ask(request: web.Request) -> web.Response:
@@ -1075,6 +1147,8 @@ async def api_listen(request: web.Request) -> web.Response:
             return web.json_response({"ok": False, "error": "Could not hear speech clearly"}, status=200)
     finally:
         st["busy"] = False
+        st["voice_active"] = False
+        await recompute_mode(app)
     res = await process_jelly_query(request.app, txt)
     res["heard"] = txt
     return web.json_response(res)
@@ -1342,9 +1416,11 @@ async def api_music(request: web.Request) -> web.Response:
         }
         await _send_esp_cmd(source, f"TRACK:{st['music']['title']}|{st['music']['artist']}")
         await _send_esp_cmd(source, "FACE:MUSIC")
+        await recompute_mode(request.app)
     else:
         st["music"] = {"playing": False, "title": "", "artist": "", "art_url": "", "source": ""}
         await _send_esp_cmd(source, "FACE:IDLE")
+        await recompute_mode(request.app)
     return web.json_response({"ok": True, "music": st["music"]})
 
 
@@ -1435,15 +1511,11 @@ async def _apply_music_info(app: web.Application, info: dict, state_ctx: dict) -
         await _send_esp_cmd(source, f"TRACK:{track_key}")
         await _send_esp_cmd(source, "FACE:MUSIC")
         st["last_event"] = f"Now Playing: {info['title']} - {info['artist']}"
-        if not app.get("audio_stream_task") or app["audio_stream_task"].done():
-            esp_ip = await asyncio.to_thread(_resolve_esp_ip, source)
-            app["audio_stream_task"] = asyncio.create_task(_music_udp_streamer(esp_ip))
+        await recompute_mode(app)
     elif not info["playing"] and state_ctx["was_playing"]:
         state_ctx["last_track"] = ""
-        if app.get("audio_stream_task"):
-            app["audio_stream_task"].cancel()
-            app["audio_stream_task"] = None
         await _send_esp_cmd(source, "FACE:IDLE")
+        await recompute_mode(app)
     state_ctx["was_playing"] = info["playing"]
 
 

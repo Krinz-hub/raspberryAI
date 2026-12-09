@@ -127,6 +127,22 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 EOF
+  sudo mkdir -p /etc/systemd/system/tara-ai-lab.service.d
+  sudo tee /etc/systemd/system/tara-ai-lab.service.d/prio.conf >/dev/null <<EOF
+[Service]
+Nice=-5
+CPUWeight=500
+EOF
+  if systemctl list-unit-files ollama.service 2>/dev/null | grep -q ollama.service; then
+    sudo mkdir -p /etc/systemd/system/ollama.service.d
+    sudo tee /etc/systemd/system/ollama.service.d/prio.conf >/dev/null <<EOF
+[Service]
+Nice=5
+CPUQuota=250%
+Environment=OLLAMA_NUM_PARALLEL=1
+Environment=OLLAMA_MAX_LOADED_MODELS=1
+EOF
+  fi
   sudo systemctl daemon-reload
   sudo systemctl unmask tara-ai-lab.service 2>/dev/null || true
   if sudo systemctl enable tara-ai-lab.service 2>/dev/null && sudo systemctl restart tara-ai-lab.service; then
