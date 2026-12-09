@@ -240,15 +240,6 @@ void drawCuteFace(uint32_t tick) {
     c.print("z");
     c.setCursor(135, 16 - ((zOff + 6) % 18));
     c.print("Z");
-  } else if (st == FACE_MUSIC) {
-    // Happy vibing smile + warm amber VU meter bars along the bottom
-    c.fillRoundRect(mx - 18, my - 6, 36, 12, 6, 0xFD20);
-    c.fillRect(mx - 18, my - 9, 36, 6, ST77XX_BLACK);
-    for (int b = 0; b < 10; b++) {
-      int bh = 3 + (int)(fabsf(sinf(tick * 0.45f + b * 0.7f)) * 12.0f);
-      uint16_t bCol = (bh > 11) ? 0xF800 : (bh > 7 ? 0xFFE0 : 0xFD20);
-      c.fillRect(10 + b * 14, TFT_H - bh - 2, 10, bh, bCol);
-    }
   } else if (st == FACE_HAPPY || (st == FACE_IDLE && idleMood == 5)) {
     // Thick bold ^ ^ happy arches
     drawThickLine(c, lx, ey + 24, lx + ew / 2, ey + 5, eyeCol, 6);
