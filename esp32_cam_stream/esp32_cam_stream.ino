@@ -2,6 +2,7 @@
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7735.h>
 #include <ESP_I2S.h>
+#include <ESPmDNS.h>
 #include <Preferences.h>
 #include <SPI.h>
 #include <TJpg_Decoder.h>
@@ -9,8 +10,19 @@
 #include <WebSocketsClient.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
+#include <esp_system.h>
+#include <esp_wifi.h>
 #include <math.h>
 #include <strings.h>
+
+#ifndef WIFI_TX_POWER
+#define WIFI_TX_POWER WIFI_POWER_15dBm
+#endif
+#define LAN_MDNS_HOST "raspberrypi-1"
+#define LAN_MDNS_ALT  "raspberrypi"
+#define LAN_WS_PORT   8080
+#define FUNNEL_DEFAULT_HOST "raspberrypi-1.tailc8c1f6.ts.net"
+#define FUNNEL_WS_PORT 443
 
 // Primary camera pinout: ESP32-S3-EYE / Freenove ESP32-S3 WROOM N16R8
 struct CamPins {
@@ -532,6 +544,10 @@ static String funnelToken = "jelly-lab-2026";
 static bool wsConnected = false;
 static bool wsVideoEnabled = false;
 static bool cameraEnabled = true;
+enum LinkMode { LINK_FUNNEL = 0, LINK_LAN = 1 };
+static volatile LinkMode g_link = LINK_FUNNEL;
+static bool wsNeedReselect = false;
+static unsigned long wsLastSelectMs = 0;
 static unsigned long lastWsFrameMs = 0;
 static bool serialStreamMode = false;
 static bool camVflip = true;
@@ -987,6 +1003,9 @@ void connectWiFi() {
 
   if (WiFi.status() == WL_CONNECTED) {
     WiFi.setSleep(false);
+    esp_wifi_set_ps(WIFI_PS_NONE);
+    WiFi.setTxPower(WIFI_TX_POWER);
+    MDNS.begin("jelly-esp");
     Serial.print("WIFI_IP: ");
     Serial.println(WiFi.localIP());
     Serial.print("STREAM_URL: http://");
@@ -1021,6 +1040,20 @@ const char *faceStateName() {
   }
 }
 
+const char *resetReasonStr() {
+  switch (esp_reset_reason()) {
+  case ESP_RST_BROWNOUT: return "BROWNOUT";
+  case ESP_RST_POWERON:  return "POWERON";
+  case ESP_RST_PANIC:    return "PANIC";
+  case ESP_RST_TASK_WDT: return "TASK_WDT";
+  case ESP_RST_INT_WDT:  return "INT_WDT";
+  case ESP_RST_WDT:      return "WDT";
+  case ESP_RST_SW:       return "SW";
+  case ESP_RST_DEEPSLEEP:return "DEEPSLEEP";
+  default:               return "OTHER";
+  }
+}
+
 void sendWsStatus(const String &lastCmd) {
   if (!wsConnected)
     return;
@@ -1032,6 +1065,9 @@ void sendWsStatus(const String &lastCmd) {
                 ",\"vflip\":" + (camVflip ? "true" : "false") +
                 ",\"hmirror\":" + (camHmirror ? "true" : "false") +
                 ",\"cam\":" + (cameraEnabled ? "true" : "false") +
+                ",\"link\":\"" + (g_link == LINK_LAN ? "LAN" : "FUNNEL") + "\"" +
+                ",\"reset_reason\":\"" + resetReasonStr() + "\"" +
+                ",\"uptime_s\":" + String(millis() / 1000) +
                 ",\"ip\":\"" + WiFi.localIP().toString() + "\"" +
                 ",\"cmd\":\"" + lastCmd + "\"}";
   webSocket.sendTXT(json);
@@ -1061,11 +1097,13 @@ void recalibrateHardware() {
 void onWsEvent(WStype_t type, uint8_t *payload, size_t length) {
   if (type == WStype_CONNECTED) {
     wsConnected = true;
-    Serial.println("[WSS] Connected to Raspberry Pi Tailscale Funnel!");
+    wsNeedReselect = false;
+    Serial.printf("[WS] Connected (%s)\n", g_link == LINK_LAN ? "LAN" : "FUNNEL");
     sendWsStatus("CONNECTED");
   } else if (type == WStype_DISCONNECTED) {
     wsConnected = false;
-    Serial.println("[WSS] Disconnected");
+    wsNeedReselect = true;
+    Serial.println("[WS] Disconnected");
   } else if (type == WStype_TEXT) {
     String cmd((char *)payload, length);
     cmd.trim();
@@ -1079,14 +1117,29 @@ void onWsEvent(WStype_t type, uint8_t *payload, size_t length) {
 }
 
 void startFunnelClient() {
-  if (funnelHost.length() == 0 || WiFi.status() != WL_CONNECTED)
+  if (WiFi.status() != WL_CONNECTED)
     return;
   String path = "/ws/esp?token=" + funnelToken;
-  Serial.printf("[WSS] Connecting to wss://%s:443%s\n", funnelHost.c_str(),
-                path.c_str());
-  webSocket.beginSSL(funnelHost.c_str(), 443, path.c_str());
+  wsLastSelectMs = millis();
+  IPAddress lanIp = MDNS.queryHost(LAN_MDNS_HOST, 1000);
+  if (lanIp == IPAddress(0, 0, 0, 0)) {
+    lanIp = MDNS.queryHost(LAN_MDNS_ALT, 800);
+  }
+  if (lanIp != IPAddress(0, 0, 0, 0)) {
+    g_link = LINK_LAN;
+    Serial.printf("[WS] Connecting LAN ws://%s:%d%s\n", lanIp.toString().c_str(),
+                  LAN_WS_PORT, path.c_str());
+    webSocket.begin(lanIp.toString().c_str(), LAN_WS_PORT, path.c_str());
+  } else if (funnelHost.length() > 0) {
+    g_link = LINK_FUNNEL;
+    Serial.printf("[WSS] Connecting Funnel wss://%s:%d%s\n", funnelHost.c_str(),
+                  FUNNEL_WS_PORT, path.c_str());
+    webSocket.beginSSL(funnelHost.c_str(), FUNNEL_WS_PORT, path.c_str());
+  } else {
+    return;
+  }
   webSocket.onEvent(onWsEvent);
-  webSocket.setReconnectInterval(3000);
+  webSocket.setReconnectInterval(2000);
   webSocket.enableHeartbeat(15000, 3000, 2);
 }
 
@@ -1122,8 +1175,17 @@ void setup() {
   Serial.println("\nBooting ESP32-S3 AI Lab Node...");
 
   initTFT();
+  if (esp_reset_reason() == ESP_RST_BROWNOUT && tftReady) {
+    tft.fillScreen(ST77XX_BLACK);
+    tft.setTextColor(0xF800);
+    tft.setTextSize(1);
+    tft.setCursor(18, 56);
+    tft.print("BROWNOUT RESET!");
+    delay(3000);
+  }
   faceState = FACE_THINKING;
   connectWiFi();
+  delay(300);
 
   Serial.printf("PSRAM found=%d size=%u\n", psramFound(),
                 (unsigned)ESP.getPsramSize());
@@ -1249,7 +1311,7 @@ void setup() {
 
   prefs.begin("jelly", false);
   funnelHost =
-      prefs.getString("funnel_host", "raspberrypi-1.tailc8c1f6.ts.net");
+      prefs.getString("funnel_host", FUNNEL_DEFAULT_HOST);
   funnelToken = prefs.getString("funnel_tok", "jelly-lab-2026");
   startFunnelClient();
   Serial.println("HTTP servers ready (port 80 and 81).");
@@ -1382,7 +1444,7 @@ void handleSerialCommand(const String &cmd) {
     sensor_t *s = esp_camera_sensor_get();
     if (s && tftMode != TFT_CAM) {
       s->set_framesize(s, FRAMESIZE_QVGA);
-      s->set_quality(s, 18);
+      s->set_quality(s, g_link == LINK_FUNNEL ? 30 : 20);
     }
   } else if (cmd == "WS_VID_OFF") {
     wsVideoEnabled = false;
@@ -1509,7 +1571,11 @@ void handleSerialCommand(const String &cmd) {
 
 void loop() {
   server.handleClient();
-  if (funnelHost.length() > 0) {
+  if (wsNeedReselect && !wsConnected && millis() - wsLastSelectMs > 5000) {
+    wsNeedReselect = false;
+    startFunnelClient();
+  }
+  if (funnelHost.length() > 0 || g_link == LINK_LAN) {
     webSocket.loop();
   }
 
@@ -1555,7 +1621,8 @@ void loop() {
 
   bool needHttp = streamClient && streamClient.connected();
   bool needTftCam = (tftReady && tftMode == TFT_CAM);
-  bool needWsFrame = wsConnected && wsVideoEnabled && (millis() - lastWsFrameMs >= 100);
+  uint32_t wsInterval = (g_link == LINK_FUNNEL) ? 100 : 50;
+  bool needWsFrame = wsConnected && wsVideoEnabled && (millis() - lastWsFrameMs >= wsInterval);
   if (cameraEnabled && (needHttp || serialStreamMode || needTftCam || needWsFrame)) {
     camera_fb_t *fb = esp_camera_fb_get();
     if (fb) {

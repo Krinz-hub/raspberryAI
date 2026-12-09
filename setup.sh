@@ -13,7 +13,7 @@ OS_NAME="$(uname -s)"
 echo "==> [1/4] Checking system dependencies ($OS_NAME)..."
 if [ "$OS_NAME" = "Linux" ] && command -v apt-get >/dev/null 2>&1; then
   MISSING_PKGS=()
-  for pkg in python3 python3-venv python3-pip curl ffmpeg espeak-ng pulseaudio-utils playerctl; do
+  for pkg in python3 python3-venv python3-pip curl ffmpeg espeak-ng pulseaudio-utils playerctl avahi-daemon; do
     if ! dpkg -s "$pkg" >/dev/null 2>&1; then
       MISSING_PKGS+=("$pkg")
     fi
@@ -47,6 +47,7 @@ fi
 TS_DNS=""
 if command -v tailscale >/dev/null 2>&1; then
   if [ "$OS_NAME" = "Linux" ] && command -v systemctl >/dev/null 2>&1; then
+    sudo systemctl enable --now avahi-daemon 2>/dev/null || true
     sudo systemctl enable --now tailscaled || true
   fi
 

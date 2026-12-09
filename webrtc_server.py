@@ -217,6 +217,9 @@ class WebSocketSource:
                                 "vflip": bool(payload.get("vflip", True)),
                                 "hmirror": bool(payload.get("hmirror", False)),
                                 "cam": bool(payload.get("cam", True)),
+                                "link": payload.get("link", ""),
+                                "reset_reason": payload.get("reset_reason", ""),
+                                "uptime_s": payload.get("uptime_s", 0),
                                 "ip": payload.get("ip", ""),
                                 "cmd": payload.get("cmd", ""),
                             }
