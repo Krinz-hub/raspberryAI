@@ -1137,7 +1137,15 @@
 
     if (forceMjpeg) $("modeBtn").textContent = "Stream: MJPEG";
     $("reconnect").onclick = () => { if (videoEnabled) startWebRTC().catch(() => useMjpeg("Live (MJPEG)")); };
-    setStatus("ESP32 Online (Video OFF)", "ok");
+    if (!location.hostname.endsWith(".ts.net")) {
+      videoEnabled = true;
+      $("vidToggleBtn").textContent = "⏹ Video ON";
+      $("vidToggleBtn").className = "on";
+      $("videoPaused").style.display = "none";
+      startWebRTC().catch(() => useMjpeg("Live (MJPEG)"));
+    } else {
+      setStatus("ESP32 Online (Video OFF)", "ok");
+    }
     pollPiStats();
     loadCaptures();
     setInterval(pollPiStats, 3000);
