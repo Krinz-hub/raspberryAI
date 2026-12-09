@@ -780,6 +780,22 @@
             <div class="stat-row">
               <div class="stat-top"><span class="mut">ESP32 Frames</span><span id="fseq">0</span></div>
             </div>
+            <details id="diagHud" style="margin-top:8px;font-size:11px;border-top:1px solid rgba(255,255,255,0.08);padding-top:8px;">
+              <summary style="cursor:pointer;color:var(--mut);user-select:none;">Diagnostics HUD</summary>
+              <div id="diagGrid" style="display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;margin-top:6px;font-family:monospace;">
+                <span>Mode: <b id="dMode">--</b></span>
+                <span>Link: <b id="dLink">--</b></span>
+                <span>RTT: <b id="dRtt">--</b></span>
+                <span>Loop Lag: <b id="dLag">--</b></span>
+                <span>Ring: <b id="dRing">--</b></span>
+                <span>U/D: <b id="dUd">--</b></span>
+                <span>FPS/Q: <b id="dFps">--</b></span>
+                <span>WS Tx: <b id="dWsTx">--</b></span>
+                <span>Heap: <b id="dHeap">--</b></span>
+                <span>PSRAM: <b id="dPsram">--</b></span>
+                <span style="grid-column:1/-1;">Voice: <b id="dVoice">--</b></span>
+              </div>
+            </details>
           </div>
         </div>
       </div>
@@ -1136,6 +1152,23 @@
         } else $("ram").textContent = "N/A";
         $("fseq").textContent = d.frame_seq;
         $("src").textContent = d.stream_url || "";
+        $("dMode").textContent = d.mode || "--";
+        $("dLag").textContent = (d.loop_lag_ms ?? "--") + "ms";
+        if (d.voice_timings && d.voice_timings.total_ms !== undefined) {
+          const vt = d.voice_timings;
+          $("dVoice").textContent = `stt:${vt.vad_to_stt_ms}ms tok:${vt.stt_to_first_token_ms}ms aud:${vt.first_token_to_audio_ms}ms (${vt.total_ms}ms)`;
+        }
+        if (d.esp_state) {
+          const es = d.esp_state;
+          $("dLink").textContent = es.link || "--";
+          $("dRtt").textContent = (es.rtt_ms >= 0 ? es.rtt_ms + "ms" : "--");
+          $("dRing").textContent = (es.ring_fill_ms ?? "--") + "ms";
+          $("dUd").textContent = `${es.underruns ?? 0}/${es.drops ?? 0}`;
+          $("dFps").textContent = `${es.fps ?? 0}/${es.jpeg_q ?? 0}`;
+          $("dWsTx").textContent = (es.ws_send_ms_p95 ?? 0) + "ms";
+          $("dHeap").textContent = es.free_heap ? Math.round(es.free_heap / 1024) + "K" : "--";
+          $("dPsram").textContent = es.free_psram ? Math.round(es.free_psram / 1024) + "K" : "--";
+        }
         if (d.last_model) $("modelBadge").textContent = d.last_model;
         if (typeof d.wake_enabled === "boolean") {
           wakeActive = d.wake_enabled;

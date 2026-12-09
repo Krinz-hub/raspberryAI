@@ -246,6 +246,11 @@ class WebSocketSource:
                     "underruns": payload.get("underruns", 0),
                     "drops": payload.get("drops", 0),
                     "ring_fill_ms": payload.get("ring_fill_ms", 0),
+                    "fps": payload.get("fps", 0),
+                    "jpeg_q": payload.get("jpeg_q", 0),
+                    "ws_send_ms_p95": payload.get("ws_send_ms_p95", 0),
+                    "free_heap": payload.get("free_heap", 0),
+                    "free_psram": payload.get("free_psram", 0),
                     "ip": payload.get("ip", ""),
                     "cmd": payload.get("cmd", ""),
                 }

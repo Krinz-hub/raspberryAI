@@ -568,6 +568,7 @@ static bool camHmirror = false;
 static QueueHandle_t camQ = nullptr;
 volatile uint8_t g_jpegQuality = 22;
 volatile uint8_t g_fpsCap = 20;
+static volatile uint32_t g_wsSendMsMax = 0;
 
 #define AUDIO_RING_SIZE (256 * 1024)
 #define BYTES_PER_MS 32
@@ -1212,8 +1213,14 @@ void sendWsStatus(const String &lastCmd) {
                 ",\"underruns\":" + String(g_underruns) +
                 ",\"drops\":" + String(g_drops) +
                 ",\"ring_fill_ms\":" + String(ring.available() / BYTES_PER_MS) +
+                ",\"fps\":" + String(g_fpsCap) +
+                ",\"jpeg_q\":" + String(g_jpegQuality) +
+                ",\"ws_send_ms_p95\":" + String(g_wsSendMsMax) +
+                ",\"free_heap\":" + String(ESP.getFreeHeap()) +
+                ",\"free_psram\":" + String(ESP.getFreePsram()) +
                 ",\"ip\":\"" + WiFi.localIP().toString() + "\"" +
                 ",\"cmd\":\"" + lastCmd + "\"}";
+  g_wsSendMsMax = 0;
   wsSendFrame(WS_T_STATUS, (const uint8_t *)json.c_str(), json.length());
 }
 
@@ -1807,6 +1814,7 @@ void netVideoTask(void *param) {
       unsigned long t0 = millis();
       wsSendFrame(WS_T_VIDEO, fb->buf, fb->len, wsVideoSeq++);
       unsigned long dt = millis() - t0;
+      if (dt > g_wsSendMsMax) g_wsSendMsMax = (uint32_t)dt;
       if (dt > 45) {
         if (++slow >= 3) { adaptDown(); slow = 0; }
       } else if (dt < 12 && ++slow >= 60) {
