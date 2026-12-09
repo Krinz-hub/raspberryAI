@@ -937,6 +937,30 @@ if application "Music" is running then
     end if
   end tell
 end if
+if application "Google Chrome" is running then
+  tell application "Google Chrome"
+    repeat with w in windows
+      repeat with t in tabs of w
+        set u to URL of t
+        if u contains "youtube.com/watch" or u contains "music.youtube.com/watch" then
+          return "YouTube||" & title of t & "||" & u & "||"
+        end if
+      end repeat
+    end repeat
+  end tell
+end if
+if application "Safari" is running then
+  tell application "Safari"
+    repeat with w in windows
+      repeat with t in tabs of w
+        set u to URL of t
+        if u contains "youtube.com/watch" or u contains "music.youtube.com/watch" then
+          return "YouTube||" & name of t & "||" & u & "||"
+        end if
+      end repeat
+    end repeat
+  end tell
+end if
 return ""
 '''
         try:
@@ -944,9 +968,21 @@ return ""
             out = r.stdout.strip()
             if out and "||" in out:
                 parts = out.split("||", 3)
+                src = parts[0]
+                if src == "YouTube":
+                    raw_title = re.sub(r"\s*-\s*(YouTube Music|YouTube)$", "", parts[1]).strip()
+                    raw_title = re.sub(r"^\(\d+\)\s*", "", raw_title).strip()
+                    url = parts[2] if len(parts) > 2 else ""
+                    m_vid = re.search(r"[?&]v=([A-Za-z0-9_-]{11})", url)
+                    art = f"https://i.ytimg.com/vi/{m_vid.group(1)}/hqdefault.jpg" if m_vid else ""
+                    if " - " in raw_title:
+                        artist, title = raw_title.split(" - ", 1)
+                    else:
+                        title, artist = raw_title, "YouTube"
+                    return {"playing": True, "source": "YouTube", "title": title.strip(), "artist": artist.strip(), "art_url": art}
                 return {
                     "playing": True,
-                    "source": parts[0],
+                    "source": src,
                     "title": parts[1] if len(parts) > 1 else "",
                     "artist": parts[2] if len(parts) > 2 else "",
                     "art_url": parts[3] if len(parts) > 3 else "",
