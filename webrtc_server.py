@@ -636,6 +636,8 @@ async def api_stats(request: web.Request) -> web.Response:
     data["last_event"] = st.get("last_event", "")
     data["last_model"] = st.get("last_model", "Jelly: Idle")
     data["wake_enabled"] = st.get("wake_enabled", False)
+    data["loop_lag_ms"] = st.get("loop_lag_ms", 0.0)
+    data["voice_timings"] = st.get("voice_timings", {})
     data["music"] = st.get("music", {"playing": False, "title": "", "artist": "", "art_url": "", "source": ""})
     return web.json_response(data)
 
@@ -1172,10 +1174,42 @@ async def presence_loop(app: web.Application) -> None:
             log.debug("Presence loop error: %s", exc)
 
 
-def _query_now_playing() -> dict:
-    """Detect active track from Spotify/Apple Music (macOS) or playerctl (Linux)."""
+async def _osa(script: str, timeout: float = 1.0) -> str:
+    """Run osascript via async subprocess with timeout (never blocks event loop)."""
+    try:
+        p = await asyncio.create_subprocess_exec(
+            "osascript", "-e", script,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+    except Exception:
+        return ""
+    try:
+        out, _ = await asyncio.wait_for(p.communicate(), timeout)
+        return out.decode("utf-8", errors="ignore").strip()
+    except asyncio.TimeoutError:
+        try:
+            p.kill()
+        except Exception:
+            pass
+        return ""
+
+
+def _parse_yt_title(raw_title: str, url: str) -> dict:
+    raw_title = re.sub(r"\s*-\s*(YouTube Music|YouTube)$", "", raw_title).strip()
+    raw_title = re.sub(r"^\(\d+\)\s*", "", raw_title).strip()
+    m_vid = re.search(r"[?&]v=([A-Za-z0-9_-]{11})", url)
+    art = f"https://i.ytimg.com/vi/{m_vid.group(1)}/hqdefault.jpg" if m_vid else ""
+    if " - " in raw_title:
+        artist, title = raw_title.split(" - ", 1)
+    else:
+        title, artist = raw_title, "YouTube"
+    return {"playing": True, "source": "YouTube", "title": title.strip(), "artist": artist.strip(), "art_url": art}
+
+
+async def _query_now_playing_async() -> dict:
+    """Detect active track from Spotify/Apple Music/Browser (macOS) or playerctl (Linux) without blocking."""
     import shutil
-    import subprocess
 
     empty = {"playing": False, "title": "", "artist": "", "art_url": "", "source": ""}
     if sys.platform == "darwin":
@@ -1220,43 +1254,38 @@ if application "Safari" is running then
 end if
 return ""
 '''
-        try:
-            r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=1.5)
-            out = r.stdout.strip()
-            if out and "||" in out:
-                parts = out.split("||", 3)
-                src = parts[0]
-                if src == "YouTube":
-                    raw_title = re.sub(r"\s*-\s*(YouTube Music|YouTube)$", "", parts[1]).strip()
-                    raw_title = re.sub(r"^\(\d+\)\s*", "", raw_title).strip()
-                    url = parts[2] if len(parts) > 2 else ""
-                    m_vid = re.search(r"[?&]v=([A-Za-z0-9_-]{11})", url)
-                    art = f"https://i.ytimg.com/vi/{m_vid.group(1)}/hqdefault.jpg" if m_vid else ""
-                    if " - " in raw_title:
-                        artist, title = raw_title.split(" - ", 1)
-                    else:
-                        title, artist = raw_title, "YouTube"
-                    return {"playing": True, "source": "YouTube", "title": title.strip(), "artist": artist.strip(), "art_url": art}
-                return {
-                    "playing": True,
-                    "source": src,
-                    "title": parts[1] if len(parts) > 1 else "",
-                    "artist": parts[2] if len(parts) > 2 else "",
-                    "art_url": parts[3] if len(parts) > 3 else "",
-                }
-        except Exception:
-            pass
+        out = await _osa(script, timeout=1.0)
+        if out and "||" in out:
+            parts = out.split("||", 3)
+            src = parts[0]
+            if src == "YouTube":
+                return _parse_yt_title(parts[1], parts[2] if len(parts) > 2 else "")
+            return {
+                "playing": True,
+                "source": src,
+                "title": parts[1] if len(parts) > 1 else "",
+                "artist": parts[2] if len(parts) > 2 else "",
+                "art_url": parts[3] if len(parts) > 3 else "",
+            }
         return empty
 
     if shutil.which("playerctl"):
         try:
-            st_r = subprocess.run(["playerctl", "status"], capture_output=True, text=True, timeout=1.0)
-            if st_r.returncode == 0 and st_r.stdout.strip().lower() == "playing":
-                meta = subprocess.run(
-                    ["playerctl", "metadata", "--format", "{{playerName}}||{{title}}||{{artist}}||{{mpris:artUrl}}"],
-                    capture_output=True, text=True, timeout=1.0,
+            p = await asyncio.create_subprocess_exec(
+                "playerctl", "status",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            out, _ = await asyncio.wait_for(p.communicate(), 1.0)
+            if p.returncode == 0 and out.decode().strip().lower() == "playing":
+                p2 = await asyncio.create_subprocess_exec(
+                    "playerctl", "metadata", "--format",
+                    "{{playerName}}||{{title}}||{{artist}}||{{mpris:artUrl}}",
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL,
                 )
-                parts = meta.stdout.strip().split("||", 3)
+                meta, _ = await asyncio.wait_for(p2.communicate(), 1.0)
+                parts = meta.decode("utf-8", errors="ignore").strip().split("||", 3)
                 return {
                     "playing": True,
                     "source": parts[0] if parts else "Player",
@@ -1269,22 +1298,27 @@ return ""
     return empty
 
 
-def _control_player(action: str) -> None:
+async def _control_player_async(action: str) -> None:
     import shutil
-    import subprocess
 
     if sys.platform == "darwin":
         cmd_map = {"playpause": "playpause", "next": "next track", "prev": "previous track"}
         as_cmd = cmd_map.get(action)
-        if not as_cmd:
-            return
-        script = f'if application "Spotify" is running then tell application "Spotify" to {as_cmd}'
-        subprocess.run(["osascript", "-e", script], capture_output=True, timeout=1.5)
+        if as_cmd:
+            await _osa(f'if application "Spotify" is running then tell application "Spotify" to {as_cmd}', timeout=1.0)
     elif shutil.which("playerctl"):
         cmd_map = {"playpause": "play-pause", "next": "next", "prev": "previous"}
         pc_cmd = cmd_map.get(action)
         if pc_cmd:
-            subprocess.run(["playerctl", pc_cmd], capture_output=True, timeout=1.0)
+            try:
+                p = await asyncio.create_subprocess_exec(
+                    "playerctl", pc_cmd,
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+                await asyncio.wait_for(p.wait(), 1.0)
+            except Exception:
+                pass
 
 
 async def api_music(request: web.Request) -> web.Response:
@@ -1293,8 +1327,7 @@ async def api_music(request: web.Request) -> web.Response:
     source = request.app["source"]
     action = str(body.get("action", "")).lower()
     if action in ("playpause", "next", "prev"):
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, _control_player, action)
+        await _control_player_async(action)
         return web.json_response({"ok": True, "action": action})
 
     playing = bool(body.get("playing", False))
@@ -1392,45 +1425,93 @@ async def _music_udp_streamer(esp_ip: str) -> None:
         log.info("Stopped system music -> ESP32 UDP audio stream")
 
 
-async def music_watch_loop(app: web.Application) -> None:
-    """Detect Spotify/MPRIS playback and sync Retro Vinyl Music Mode + BlackHole UDP audio."""
-    loop = asyncio.get_running_loop()
+async def _apply_music_info(app: web.Application, info: dict, state_ctx: dict) -> None:
     source = app["source"]
     st = app["state"]
-    was_playing = False
-    last_track = ""
+    st["music"] = info
+    track_key = f"{info.get('title','')}|{info.get('artist','')}"
+    if info["playing"] and (not state_ctx["was_playing"] or track_key != state_ctx["last_track"]):
+        state_ctx["last_track"] = track_key
+        await _send_esp_cmd(source, f"TRACK:{track_key}")
+        await _send_esp_cmd(source, "FACE:MUSIC")
+        st["last_event"] = f"Now Playing: {info['title']} - {info['artist']}"
+        if not app.get("audio_stream_task") or app["audio_stream_task"].done():
+            esp_ip = await asyncio.to_thread(_resolve_esp_ip, source)
+            app["audio_stream_task"] = asyncio.create_task(_music_udp_streamer(esp_ip))
+    elif not info["playing"] and state_ctx["was_playing"]:
+        state_ctx["last_track"] = ""
+        if app.get("audio_stream_task"):
+            app["audio_stream_task"].cancel()
+            app["audio_stream_task"] = None
+        await _send_esp_cmd(source, "FACE:IDLE")
+    state_ctx["was_playing"] = info["playing"]
+
+
+async def music_watch_loop(app: web.Application) -> None:
+    """Detect Spotify/MPRIS playback without blocking the event loop."""
+    import shutil
+
+    st = app["state"]
+    state_ctx = {"was_playing": False, "last_track": ""}
     try:
         while True:
             try:
-                await asyncio.sleep(2.5)
-                if st.get("music_manual"):
-                    was_playing = True
-                    continue
-                info = await loop.run_in_executor(None, _query_now_playing)
-                st["music"] = info
-                track_key = f"{info.get('title','')}|{info.get('artist','')}"
-                if info["playing"] and (not was_playing or track_key != last_track):
-                    last_track = track_key
-                    await _send_esp_cmd(source, f"TRACK:{track_key}")
-                    await _send_esp_cmd(source, "FACE:MUSIC")
-                    st["last_event"] = f"Now Playing: {info['title']} - {info['artist']}"
-                    if not app.get("audio_stream_task") or app["audio_stream_task"].done():
-                        esp_ip = await loop.run_in_executor(None, _resolve_esp_ip, source)
-                        app["audio_stream_task"] = asyncio.create_task(_music_udp_streamer(esp_ip))
-                elif not info["playing"] and was_playing:
-                    last_track = ""
-                    if app.get("audio_stream_task"):
-                        app["audio_stream_task"].cancel()
-                        app["audio_stream_task"] = None
-                    await _send_esp_cmd(source, "FACE:IDLE")
-                was_playing = info["playing"]
+                if not sys.platform.startswith("darwin") and shutil.which("playerctl"):
+                    proc = await asyncio.create_subprocess_exec(
+                        "playerctl", "--follow", "metadata", "--format",
+                        "{{status}}|{{artist}}|{{title}}|{{playerName}}|{{mpris:artUrl}}",
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.DEVNULL,
+                    )
+                    try:
+                        assert proc.stdout is not None
+                        while True:
+                            line = await proc.stdout.readline()
+                            if not line:
+                                break
+                            if st.get("music_manual"):
+                                state_ctx["was_playing"] = True
+                                continue
+                            parts = line.decode("utf-8", errors="ignore").strip().split("|", 4)
+                            if len(parts) >= 3:
+                                playing = parts[0].strip().lower() == "playing"
+                                info = {
+                                    "playing": playing,
+                                    "artist": parts[1].strip(),
+                                    "title": parts[2].strip(),
+                                    "source": parts[3].strip() if len(parts) > 3 else "Player",
+                                    "art_url": parts[4].strip() if len(parts) > 4 else "",
+                                }
+                                await _apply_music_info(app, info, state_ctx)
+                    finally:
+                        if proc.returncode is None:
+                            proc.kill()
+                            await proc.wait()
+                    await asyncio.sleep(2.0)
+                else:
+                    await asyncio.sleep(2.0)
+                    if st.get("music_manual"):
+                        state_ctx["was_playing"] = True
+                        continue
+                    info = await _query_now_playing_async()
+                    await _apply_music_info(app, info, state_ctx)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 log.debug("Music watch error: %s", exc)
+                await asyncio.sleep(2.0)
     finally:
         if app.get("audio_stream_task"):
             app["audio_stream_task"].cancel()
+
+
+async def loop_lag_monitor(app: web.Application) -> None:
+    """Measure event-loop lag every 500 ms and expose in /api/stats."""
+    st = app["state"]
+    while True:
+        t = time.monotonic()
+        await asyncio.sleep(0.5)
+        st["loop_lag_ms"] = round(max(0.0, (time.monotonic() - t - 0.5) * 1000.0), 2)
 
 
 async def offer(request: web.Request) -> web.Response:
@@ -1463,6 +1544,7 @@ async def offer(request: web.Request) -> web.Response:
 
 async def on_startup(app: web.Application) -> None:
     app["source"].start()
+    app["lag_task"] = asyncio.create_task(loop_lag_monitor(app))
     app["wake_task"] = asyncio.create_task(esp_wake_loop(app))
     app["music_task"] = asyncio.create_task(music_watch_loop(app))
     if os.environ.get("ENABLE_PRESENCE_GREET") == "1":
@@ -1470,7 +1552,7 @@ async def on_startup(app: web.Application) -> None:
 
 
 async def on_shutdown(app: web.Application) -> None:
-    for key in ("presence_task", "wake_task", "music_task"):
+    for key in ("lag_task", "presence_task", "wake_task", "music_task"):
         if app.get(key):
             app[key].cancel()
             try:
