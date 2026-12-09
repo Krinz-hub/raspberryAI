@@ -1003,7 +1003,7 @@ bool initBestCamera() {
 
 void setup() {
   Serial.setRxBufferSize(8192);
-  Serial.begin(921600);
+  Serial.begin(2000000);
   Serial.setTimeout(50);
   delay(500);
   Serial.println("\nBooting ESP32-S3 AI Lab Node...");
@@ -1210,7 +1210,7 @@ void handleSerialCommand(const String &cmd) {
     sensor_t *s = esp_camera_sensor_get();
     if (s && tftMode != TFT_CAM) {
       s->set_framesize(s, FRAMESIZE_QVGA);
-      s->set_quality(s, 18);
+      s->set_quality(s, 22);
     }
   } else if (cmd == "STOP") {
     serialStreamMode = false;

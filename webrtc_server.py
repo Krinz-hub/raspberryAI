@@ -346,10 +346,12 @@ class SerialSource:
                 attrs[1] = 0
                 termios.tcsetattr(fd, termios.TCSANOW, attrs)
                 if sys.platform == "darwin":
-                    try:
-                        fcntl.ioctl(fd, 0x80045402, struct.pack("I", 921600))
-                    except OSError:
-                        pass
+                    for spd in (2000000, 921600):
+                        try:
+                            fcntl.ioctl(fd, 0x80045402, struct.pack("I", spd))
+                            break
+                        except OSError:
+                            pass
                 os.write(fd, b"STREAM\n")
 
                 buf = bytearray()
