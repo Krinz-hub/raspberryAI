@@ -208,6 +208,9 @@ class WebSocketSource:
                     "reset_reason": payload.get("reset_reason", ""),
                     "uptime_s": payload.get("uptime_s", 0),
                     "rtt_ms": payload.get("rtt_ms", -1),
+                    "underruns": payload.get("underruns", 0),
+                    "drops": payload.get("drops", 0),
+                    "ring_fill_ms": payload.get("ring_fill_ms", 0),
                     "ip": payload.get("ip", ""),
                     "cmd": payload.get("cmd", ""),
                 }
@@ -1133,9 +1136,9 @@ async def _music_udp_streamer(esp_ip: str) -> None:
             "-f", "avfoundation", "-i", ":BlackHole 2ch",
             "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1",
         ]
-    elif sys.platform.startswith("linux"):
+    if sys.platform.startswith("linux"):
         if shutil.which("parec"):
-            cmd = ["parec", "--raw", "--format=s16le", "--rate=16000", "--channels=1", "-d", "@DEFAULT_MONITOR@"]
+            cmd = ["parec", "--raw", "--format=s16le", "--rate=16000", "--channels=1", "--latency-msec=20", "-d", "@DEFAULT_MONITOR@"]
         elif shutil.which("ffmpeg"):
             cmd = [
                 "ffmpeg", "-nostdin", "-loglevel", "quiet",
@@ -1145,23 +1148,40 @@ async def _music_udp_streamer(esp_ip: str) -> None:
     if not cmd:
         return
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE)
-    log.info("Streaming system music (%s) -> ESP32 UDP %s:8888", cmd[0], esp_ip)
+    loop = asyncio.get_running_loop()
+    seq = 0
+    backoff = 0.5
     try:
-        while proc.stdout:
-            chunk = await proc.stdout.read(1024)
-            if not chunk:
-                break
-            sock.sendto(chunk, (esp_ip, 8888))
+        while True:
+            proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE)
+            log.info("Streaming paced 20ms music (%s) -> ESP32 UDP %s:8888", cmd[0], esp_ip)
+            nxt = loop.time()
+            try:
+                while proc.stdout:
+                    pcm = await asyncio.wait_for(proc.stdout.readexactly(640), timeout=2.0)
+                    sock.sendto(struct.pack("<H", seq & 0xFFFF) + pcm, (esp_ip, 8888))
+                    seq = (seq + 1) & 0xFFFF
+                    backoff = 0.5
+                    nxt += 0.020
+                    d = nxt - loop.time()
+                    if d > 0:
+                        await asyncio.sleep(d)
+                    elif d < -0.2:
+                        nxt = loop.time()
+            except (asyncio.IncompleteReadError, asyncio.TimeoutError) as exc:
+                log.warning("Music capture restarted (%s); retrying in %.1fs", type(exc).__name__, backoff)
+            finally:
+                if proc.returncode is None:
+                    proc.terminate()
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=1.5)
+                    except asyncio.TimeoutError:
+                        proc.kill()
+            await asyncio.sleep(backoff)
+            backoff = min(5.0, backoff * 2.0)
     except asyncio.CancelledError:
         pass
     finally:
-        if proc.returncode is None:
-            proc.terminate()
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=1.5)
-            except asyncio.TimeoutError:
-                proc.kill()
         sock.close()
         log.info("Stopped system music -> ESP32 UDP audio stream")
 

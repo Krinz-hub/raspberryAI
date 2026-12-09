@@ -566,19 +566,59 @@ static QueueHandle_t camQ = nullptr;
 volatile uint8_t g_jpegQuality = 22;
 volatile uint8_t g_fpsCap = 20;
 
-#define AUDIO_RING_SIZE 262144
-static uint8_t *audioRing = nullptr;
-static volatile size_t audioHead = 0;
-static volatile size_t audioTail = 0;
-static volatile unsigned long lastAudioRxMs = 0;
-static volatile bool audioReceiving = false;
-static volatile bool audioReadyToPlay = false;
-static volatile bool audioFlushReq = false;
+#define AUDIO_RING_SIZE (256 * 1024)
+#define BYTES_PER_MS 32
+#define PREBUFFER_BYTES (80 * BYTES_PER_MS)
+#define HIGH_WATER_BYTES (400 * BYTES_PER_MS)
+
+struct SpscRing {
+  uint8_t *buf = nullptr;
+  size_t cap = 0;
+  volatile size_t head = 0, tail = 0;
+  volatile bool flushReq = false;
+  bool begin(size_t c) {
+    cap = c;
+    buf = (uint8_t *)heap_caps_malloc(c, MALLOC_CAP_SPIRAM);
+    if (!buf) buf = (uint8_t *)malloc(c);
+    return buf != nullptr;
+  }
+  size_t available() const { return (head + cap - tail) % cap; }
+  size_t space() const { return cap - 1 - available(); }
+  size_t write(const uint8_t *d, size_t n) {
+    if (!buf || n == 0) return 0;
+    n = min(n, space());
+    size_t h = head, f = min(n, cap - h);
+    memcpy(buf + h, d, f);
+    memcpy(buf, d + f, n - f);
+    __sync_synchronize();
+    head = (h + n) % cap;
+    return n;
+  }
+  size_t read(uint8_t *d, size_t n) {
+    if (!buf || n == 0) return 0;
+    n = min(n, available());
+    size_t t = tail, f = min(n, cap - t);
+    memcpy(d, buf + t, f);
+    memcpy(d + f, buf, n - f);
+    __sync_synchronize();
+    tail = (t + n) % cap;
+    return n;
+  }
+};
+
+static SpscRing ring;
+static portMUX_TYPE ringMux = portMUX_INITIALIZER_UNLOCKED;
+static volatile uint16_t g_mouthLevel = 0;
+static volatile uint32_t g_underruns = 0;
+static volatile uint32_t g_drops = 0;
+static volatile bool g_ttsActive = false;
+static volatile unsigned long lastTtsRxMs = 0;
+static uint16_t lastUdpSeq = 0;
+static bool haveUdpSeq = false;
 static volatile int32_t g_rttMs = -1;
 static unsigned long lastPingMs = 0;
 static uint16_t wsVideoSeq = 0;
 static uint8_t *wsTxBuf = nullptr;
-static SemaphoreHandle_t audioRingMutex = nullptr;
 
 inline void wsWriteHdr(uint8_t *b, uint8_t type, uint16_t seq, uint8_t flags = 0) {
   uint32_t ts = (uint32_t)millis();
@@ -610,84 +650,76 @@ void wsSendFrame(uint8_t type, const uint8_t *payload, size_t len, uint16_t seq 
   }
 }
 
-void audioRingPush(const uint8_t *data, size_t len) {
-  if (!audioRing || !audioRingMutex || len == 0)
-    return;
-  if (xSemaphoreTake(audioRingMutex, pdMS_TO_TICKS(10)) != pdTRUE)
-    return;
-  for (size_t i = 0; i < len; i++) {
-    size_t next = (audioHead + 1) % AUDIO_RING_SIZE;
-    if (next == audioTail)
-      break;
-    audioRing[audioHead] = data[i];
-    audioHead = next;
-  }
-  lastAudioRxMs = millis();
-  xSemaphoreGive(audioRingMutex);
+size_t ringWriteSafe(const uint8_t *d, size_t n) {
+  portENTER_CRITICAL(&ringMux);
+  size_t w = ring.write(d, n);
+  portEXIT_CRITICAL(&ringMux);
+  return w;
 }
 
 void audioPlayTask(void *param) {
-  static int16_t pcmChunk[1024];
+  static int16_t mono[320], st[640];
   bool playing = false;
+  bool wasSpeaking = false;
+  unsigned long lastVoiceMs = 0;
   FaceState preSpeakFace = FACE_IDLE;
   for (;;) {
-    if (!audioReady || !audioRing || !audioRingMutex) {
+    if (!audioReady || !ring.buf) {
       vTaskDelay(pdMS_TO_TICKS(20));
       continue;
     }
-    if (audioFlushReq) {
-      if (xSemaphoreTake(audioRingMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
-        audioTail = audioHead;
-        audioFlushReq = false;
-        playing = false;
-        xSemaphoreGive(audioRingMutex);
-      }
+    if (ring.flushReq) {
+      ring.tail = ring.head;
+      ring.flushReq = false;
+      playing = false;
+      g_mouthLevel = 0;
       continue;
     }
-    size_t avail = 0;
-    if (xSemaphoreTake(audioRingMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
-      avail = (audioHead >= audioTail)
-                  ? (audioHead - audioTail)
-                  : (AUDIO_RING_SIZE - audioTail + audioHead);
-      if (!playing) {
-        bool timedOut = (millis() - lastAudioRxMs > (audioReceiving ? 1500 : 150));
-        if (avail >= 2 && (audioReadyToPlay || timedOut)) {
-          playing = true;
-          audioReadyToPlay = false;
-          audioReceiving = false;
-          if (faceState != FACE_MUSIC) {
-            preSpeakFace = (faceState == FACE_SPEAKING || faceState == FACE_THINKING ||
-                            faceState == FACE_LISTENING || faceState == FACE_SCANNING)
-                               ? FACE_IDLE
-                               : faceState;
-            faceRevertAtMs = 0;
-            faceState = FACE_SPEAKING;
-          }
-          lastActivityMs = millis();
-        }
-      }
-      if (playing && avail >= 2) {
-        size_t toRead = min(avail & ~((size_t)1), (size_t)sizeof(pcmChunk));
-        uint8_t *dst = (uint8_t *)pcmChunk;
-        for (size_t i = 0; i < toRead; i++) {
-          dst[i] = audioRing[audioTail];
-          audioTail = (audioTail + 1) % AUDIO_RING_SIZE;
-        }
-        xSemaphoreGive(audioRingMutex);
-        playMonoPcm(pcmChunk, toRead / 2);
-        continue;
-      } else if (playing && avail < 2) {
-        playing = false;
-        lastActivityMs = millis();
+    size_t av = ring.available();
+    if (!playing && av >= PREBUFFER_BYTES) {
+      playing = true;
+    }
+    if (playing && av < sizeof(mono)) {
+      playing = false;
+      g_underruns++;
+    }
+    if (!playing) {
+      g_mouthLevel = 0;
+      if (wasSpeaking && millis() - lastVoiceMs > 400) {
+        wasSpeaking = false;
         if (faceState != FACE_MUSIC) {
           faceState = FACE_HAPPY;
           faceRevertTarget = preSpeakFace;
-          faceRevertAtMs = millis() + 900;
+          faceRevertAtMs = millis() + 600;
         }
       }
-      xSemaphoreGive(audioRingMutex);
+      vTaskDelay(pdMS_TO_TICKS(5));
+      continue;
     }
-    vTaskDelay(pdMS_TO_TICKS(5));
+    ring.read((uint8_t *)mono, sizeof(mono));
+    uint32_t acc = 0;
+    for (int i = 0; i < 320; i++) {
+      int32_t v = ((int32_t)mono[i] * 3) >> 1;
+      if (v > 32767) v = 32767;
+      else if (v < -32768) v = -32768;
+      st[2 * i] = st[2 * i + 1] = (int16_t)v;
+      acc += abs(mono[i]);
+    }
+    g_mouthLevel = (uint16_t)(acc / 320);
+    if (g_mouthLevel > 140 && faceState != FACE_MUSIC) {
+      if (!wasSpeaking) {
+        preSpeakFace = (faceState == FACE_SPEAKING || faceState == FACE_THINKING ||
+                        faceState == FACE_LISTENING || faceState == FACE_SCANNING)
+                           ? FACE_IDLE
+                           : faceState;
+        wasSpeaking = true;
+      }
+      faceRevertAtMs = 0;
+      faceState = FACE_SPEAKING;
+      lastVoiceMs = millis();
+      lastActivityMs = lastVoiceMs;
+    }
+    i2s.write((const uint8_t *)st, sizeof(st));
   }
 }
 static uint8_t jpgScaleForTft = 4;
@@ -1126,6 +1158,9 @@ void sendWsStatus(const String &lastCmd) {
                 ",\"reset_reason\":\"" + resetReasonStr() + "\"" +
                 ",\"uptime_s\":" + String(millis() / 1000) +
                 ",\"rtt_ms\":" + String(g_rttMs) +
+                ",\"underruns\":" + String(g_underruns) +
+                ",\"drops\":" + String(g_drops) +
+                ",\"ring_fill_ms\":" + String(ring.available() / BYTES_PER_MS) +
                 ",\"ip\":\"" + WiFi.localIP().toString() + "\"" +
                 ",\"cmd\":\"" + lastCmd + "\"}";
   wsSendFrame(WS_T_STATUS, (const uint8_t *)json.c_str(), json.length());
@@ -1169,8 +1204,9 @@ void onWsEvent(WStype_t type, uint8_t *payload, size_t length) {
       handleSerialCommand(cmd);
   } else if (type == WStype_BIN) {
     if (length > 2 && payload[0] == 0x55 && payload[1] == 0xAA) {
-      audioRingPush(payload + 2, length - 2);
-      audioReadyToPlay = true;
+      g_ttsActive = true;
+      lastTtsRxMs = millis();
+      ringWriteSafe(payload + 2, length - 2);
     } else if (length >= 8) {
       uint8_t msgType = payload[0];
       const uint8_t *body = payload + 8;
@@ -1181,10 +1217,11 @@ void onWsEvent(WStype_t type, uint8_t *payload, size_t length) {
         if (cmd.length() > 0)
           handleSerialCommand(cmd);
       } else if (msgType == WS_T_TTS && bodyLen > 0) {
-        audioRingPush(body, bodyLen);
-        audioReadyToPlay = true;
+        g_ttsActive = true;
+        lastTtsRxMs = millis();
+        ringWriteSafe(body, bodyLen);
       } else if (msgType == WS_T_FLUSH) {
-        audioFlushReq = true;
+        ring.flushReq = true;
       } else if (msgType == WS_T_PONG && bodyLen >= 4) {
         uint32_t sentMs = (uint32_t)body[0] | ((uint32_t)body[1] << 8) |
                           ((uint32_t)body[2] << 16) | ((uint32_t)body[3] << 24);
@@ -1272,10 +1309,9 @@ void setup() {
                 (unsigned)ESP.getPsramSize());
   cameraEnabled = initBestCamera();
 
-  audioRing = (uint8_t *)ps_malloc(AUDIO_RING_SIZE);
+  ring.begin(AUDIO_RING_SIZE);
   wsTxBuf = (uint8_t *)ps_malloc(65536 + 8);
   camQ = xQueueCreate(1, sizeof(camera_fb_t *));
-  audioRingMutex = xSemaphoreCreateMutex();
   initAudio();
   xTaskCreatePinnedToCore(audioPlayTask, "audioPlay", 4096, nullptr, 6, nullptr, 1);
   xTaskCreatePinnedToCore(camTask, "cam", 4096, nullptr, 4, nullptr, 1);
@@ -1467,6 +1503,7 @@ void handleSerialCommand(const String &cmd) {
     lastActivityMs = millis();
   }
   if (cmd.startsWith("TRACK:")) {
+    haveUdpSeq = false;
     String rest = cmd.substring(6);
     int sep = rest.indexOf('|');
     if (sep >= 0) {
@@ -1579,13 +1616,10 @@ void handleSerialCommand(const String &cmd) {
   } else if (cmd.startsWith("FACE:")) {
     setFaceStateByName(cmd.substring(5));
   } else if (cmd == "AUDIO_START") {
-    audioReceiving = true;
-    audioReadyToPlay = false;
-    lastAudioRxMs = millis();
+    g_ttsActive = true;
+    lastTtsRxMs = millis();
     return;
   } else if (cmd == "AUDIO_END") {
-    audioReceiving = false;
-    audioReadyToPlay = true;
     return;
   } else if (cmd == "AUDIO_RAW") {
     unsigned long lastRx = millis();
@@ -1791,15 +1825,32 @@ void loop() {
     }
   }
 
-  for (int up = 0; up < 4; up++) {
+  if (g_ttsActive && millis() - lastTtsRxMs > 400) {
+    g_ttsActive = false;
+  }
+  for (int up = 0; up < 6; up++) {
     int pktLen = audioUdp.parsePacket();
-    if (pktLen <= 0)
+    if (pktLen <= 2)
       break;
     static uint8_t udpBuf[1460];
     int r = audioUdp.read(udpBuf, min(pktLen, (int)sizeof(udpBuf)));
-    if (r > 0) {
-      audioRingPush(udpBuf, r);
-      audioReadyToPlay = true;
+    if (r > 2 && !g_ttsActive) {
+      uint16_t seq = (uint16_t)udpBuf[0] | ((uint16_t)udpBuf[1] << 8);
+      if (haveUdpSeq) {
+        int16_t gap = (int16_t)(seq - (uint16_t)(lastUdpSeq + 1));
+        if (gap < 0) continue;
+        static const uint8_t z[640] = {0};
+        for (int i = 0; i < gap && i < 4; i++) {
+          ringWriteSafe(z, sizeof(z));
+        }
+      }
+      lastUdpSeq = seq;
+      haveUdpSeq = true;
+      if (ring.available() > HIGH_WATER_BYTES) {
+        g_drops++;
+        continue;
+      }
+      ringWriteSafe(udpBuf + 2, r - 2);
     }
   }
 
