@@ -62,6 +62,9 @@ static bool micReady = false;
 static volatile bool echoMode = false;
 static int16_t *echoBuf = nullptr;
 static SemaphoreHandle_t micMutex = nullptr;
+static SemaphoreHandle_t wsMutex = nullptr;
+static volatile bool g_micEnabled = true;
+static volatile bool g_micStream = false;
 
 // OceanLabz ESP32-S3 Expansion Board (OL-264-KIT v1.2) 1.8" ST7735 TFT pins
 // RST->GPIO20 and BL->GPIO19 share USB-JTAG pins, so RST=-1 keeps USB active.
@@ -635,12 +638,15 @@ inline void wsWriteHdr(uint8_t *b, uint8_t type, uint16_t seq, uint8_t flags = 0
 void wsSendFrame(uint8_t type, const uint8_t *payload, size_t len, uint16_t seq = 0) {
   if (!wsConnected)
     return;
+  if (wsMutex && xSemaphoreTake(wsMutex, pdMS_TO_TICKS(50)) != pdTRUE)
+    return;
   if (len <= 512) {
     uint8_t smallBuf[8 + 512];
     wsWriteHdr(smallBuf, type, seq);
     if (len && payload)
       memcpy(smallBuf + 8, payload, len);
     webSocket.sendBIN(smallBuf, 8 + len);
+    if (wsMutex) xSemaphoreGive(wsMutex);
     return;
   }
   if (wsTxBuf && len <= 65536) {
@@ -648,6 +654,7 @@ void wsSendFrame(uint8_t type, const uint8_t *payload, size_t len, uint16_t seq 
     memcpy(wsTxBuf + 8, payload, len);
     webSocket.sendBIN(wsTxBuf, 8 + len);
   }
+  if (wsMutex) xSemaphoreGive(wsMutex);
 }
 
 size_t ringWriteSafe(const uint8_t *d, size_t n) {
@@ -906,8 +913,51 @@ void echoTask(void *param) {
   }
 }
 
+void micStreamTask(void *param) {
+  int32_t rxBuf[128];
+  uint8_t pkt[8 + 640];
+  int16_t *pcm = (int16_t *)(pkt + 8);
+  int32_t dc = 0;
+  for (;;) {
+    if (!g_micEnabled || !g_micStream || !wsConnected || !micReady || echoMode) {
+      vTaskDelay(pdMS_TO_TICKS(25));
+      continue;
+    }
+    if (!micMutex || xSemaphoreTake(micMutex, pdMS_TO_TICKS(10)) != pdTRUE) {
+      vTaskDelay(pdMS_TO_TICKS(10));
+      continue;
+    }
+    size_t idx = 0;
+    while (idx < 320 && g_micEnabled && g_micStream && wsConnected && !echoMode) {
+      size_t want = min((size_t)64, 320 - idx) * 2 * sizeof(int32_t);
+      size_t got = i2sMic.readBytes((char *)rxBuf, want);
+      int frames = got / (2 * sizeof(int32_t));
+      if (frames <= 0) break;
+      for (int i = 0; i < frames && idx < 320; i++) {
+        int32_t s = (rxBuf[i * 2] >> 13) + (rxBuf[i * 2 + 1] >> 13);
+        dc = (dc * 31 + s) / 32;
+        int32_t v = (s - dc) * 2;
+        if (v > 32767) v = 32767;
+        else if (v < -32768) v = -32768;
+        pcm[idx++] = (int16_t)v;
+      }
+    }
+    xSemaphoreGive(micMutex);
+    if (idx == 320 && wsConnected) {
+      wsWriteHdr(pkt, WS_T_MIC, 0);
+      if (!wsMutex || xSemaphoreTake(wsMutex, pdMS_TO_TICKS(15)) == pdTRUE) {
+        webSocket.sendBIN(pkt, sizeof(pkt));
+        if (wsMutex) xSemaphoreGive(wsMutex);
+      }
+    } else {
+      vTaskDelay(pdMS_TO_TICKS(5));
+    }
+  }
+}
+
 void initAudio() {
   micMutex = xSemaphoreCreateMutex();
+  if (!wsMutex) wsMutex = xSemaphoreCreateMutex();
   i2s.setPins(I2S_BCLK, I2S_LRC, I2S_DOUT);
   if (!i2s.begin(I2S_MODE_STD, AUDIO_SAMPLE_RATE, I2S_DATA_BIT_WIDTH_16BIT,
                  I2S_SLOT_MODE_STEREO)) {
@@ -934,6 +984,7 @@ void initAudio() {
     Serial.printf("I2S mic ready (BCLK=%d, WS=%d, DIN=%d)\n", MIC_BCLK, MIC_WS,
                   MIC_DIN);
     xTaskCreatePinnedToCore(echoTask, "echoTask", 8192, nullptr, 1, nullptr, 0);
+    xTaskCreatePinnedToCore(micStreamTask, "micStreamTask", 4096, nullptr, 2, nullptr, 1);
   }
 }
 
@@ -1491,7 +1542,10 @@ void sendSerialMicPcm(int sec) {
     if (wsPkt) {
       wsWriteHdr(wsPkt, WS_T_MIC, 0);
       memcpy(wsPkt + 8, pcm, dataBytes);
-      webSocket.sendBIN(wsPkt, 8 + dataBytes);
+      if (!wsMutex || xSemaphoreTake(wsMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        webSocket.sendBIN(wsPkt, 8 + dataBytes);
+        if (wsMutex) xSemaphoreGive(wsMutex);
+      }
       free(wsPkt);
     }
   }
@@ -1615,6 +1669,28 @@ void handleSerialCommand(const String &cmd) {
     startFunnelClient();
   } else if (cmd.startsWith("FACE:")) {
     setFaceStateByName(cmd.substring(5));
+  } else if (cmd == "MIC_ON") {
+    g_micEnabled = true;
+    return;
+  } else if (cmd == "MIC_OFF") {
+    g_micEnabled = false;
+    g_micStream = false;
+    return;
+  } else if (cmd == "MIC_STREAM_ON") {
+    g_micEnabled = true;
+    g_micStream = true;
+    return;
+  } else if (cmd == "MIC_STREAM_OFF") {
+    g_micStream = false;
+    return;
+  } else if (cmd == "TTS_BEGIN") {
+    g_ttsActive = true;
+    lastTtsRxMs = millis();
+    setFaceStateByName("SPEAKING");
+    return;
+  } else if (cmd == "TTS_END") {
+    g_ttsActive = false;
+    return;
   } else if (cmd == "AUDIO_START") {
     g_ttsActive = true;
     lastTtsRxMs = millis();
@@ -1807,7 +1883,10 @@ void loop() {
     startFunnelClient();
   }
   if (funnelHost.length() > 0 || g_link == LINK_LAN) {
-    webSocket.loop();
+    if (!wsMutex || xSemaphoreTake(wsMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+      webSocket.loop();
+      if (wsMutex) xSemaphoreGive(wsMutex);
+    }
   }
   if (wsConnected && millis() - lastPingMs >= 2000) {
     lastPingMs = millis();

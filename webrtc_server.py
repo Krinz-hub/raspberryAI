@@ -24,13 +24,20 @@ from peer import EspPeer, HDR, T_MIC, T_PING, T_PONG, T_STATUS, T_VIDEO, pack_fr
 from orchestrator import (
     CAPTURES_DIR,
     CONVO_HISTORY,
+    MicGate,
+    SENT_RE,
     capture_moment_video,
     detect_person_in_frame,
+    llm_tokens,
     plan_with_tara_slm,
+    route_fast_command,
     run_vision,
+    sentences,
     speak_local_pi,
     text_to_pcm_16k,
     transcribe_pcm_16k,
+    transcribe_pcm_16k_async,
+    tts_pcm16k_async,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -113,7 +120,33 @@ class WebSocketSource:
         self._mic_event = asyncio.Event()
         self._mic_pcm: bytes = b""
         self._send_lock = asyncio.Lock()
+        self.utt_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=2)
+        self.tts_task: asyncio.Task | None = None
+        self.wake_enabled: bool = False
+        self.mic_gate = MicGate(
+            self._on_utt,
+            on_barge_in=self._on_barge_in,
+            barge_in_rms=float(os.environ.get("BARGE_IN_RMS", "450.0")),
+        )
         self.esp_state: dict = {"tft": "FACE", "face": "IDLE", "echo": False, "cmd": ""}
+
+    def _on_utt(self, pcm: bytes) -> None:
+        if self.utt_queue.full():
+            try:
+                self.utt_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        try:
+            self.utt_queue.put_nowait(pcm)
+        except asyncio.QueueFull:
+            pass
+
+    def _on_barge_in(self) -> None:
+        if self.tts_task and not self.tts_task.done():
+            log.info("Barge-in detected: flushing ESP audio and cancelling TTS")
+            if self.peer and not self.peer.ws.closed:
+                self.peer.flush_audio()
+            self.tts_task.cancel()
 
     def start(self) -> None:
         self._loop = asyncio.get_running_loop()
@@ -192,6 +225,8 @@ class WebSocketSource:
         peer = EspPeer(ws)
         self.peer = peer
         wtask = asyncio.create_task(peer.writer())
+        if self.wake_enabled:
+            peer.send_ctrl("MIC_STREAM_ON")
         remote_ip = request.headers.get("X-Forwarded-For", request.remote)
         log.info("ESP32 connected over WS from %s", remote_ip)
 
@@ -236,8 +271,11 @@ class WebSocketSource:
                                 self.frame_seq += 1
                                 self.cond.notify_all()
                         elif t == T_MIC:
-                            self._mic_pcm = body
-                            self._mic_event.set()
+                            if len(body) <= 2560:
+                                self.mic_gate.feed_chunk(body)
+                            else:
+                                self._mic_pcm = body
+                                self._mic_event.set()
                         elif t == T_STATUS:
                             try:
                                 _apply_status(json.loads(body.decode("utf-8")))
@@ -628,11 +666,117 @@ async def _send_esp_cmd(source, cmd: str) -> bool:
         return False
 
 
+async def speak_reply(
+    app: web.Application,
+    peer: EspPeer,
+    prompt_or_text: str,
+    *,
+    is_direct_tts: bool = False,
+    t_vad_end: float | None = None,
+    t_stt_done: float | None = None,
+) -> str:
+    """Stream LLM->sentences->TTS (or direct TTS) in 20 ms chunks with barge-in support."""
+    source = app["source"]
+    if isinstance(source, WebSocketSource) and source.tts_task and not source.tts_task.done():
+        source.tts_task.cancel()
+        try:
+            await source.tts_task
+        except asyncio.CancelledError:
+            pass
+
+    async def _run() -> str:
+        peer.flush_audio()
+        peer.send_ctrl("TTS_BEGIN")
+        q: asyncio.Queue[tuple[bytes, str] | None] = asyncio.Queue(maxsize=3)
+        full_reply: list[str] = []
+        t_first_tok = [None]
+        t_first_aud = [None]
+
+        async def _producer() -> None:
+            try:
+                if is_direct_tts:
+                    parts = [s.strip() for s in SENT_RE.split(prompt_or_text) if s.strip()] or [prompt_or_text]
+                    for s in parts:
+                        full_reply.append(s)
+                        pcm = await tts_pcm16k_async(s)
+                        if pcm:
+                            await q.put((pcm, s))
+                else:
+                    async with aiohttp.ClientSession() as session:
+                        async def _tok_gen():
+                            async for tok in llm_tokens(session, prompt_or_text):
+                                if t_first_tok[0] is None:
+                                    t_first_tok[0] = time.monotonic()
+                                yield tok
+                        async for s in sentences(_tok_gen()):
+                            full_reply.append(s)
+                            pcm = await tts_pcm16k_async(s)
+                            if pcm:
+                                await q.put((pcm, s))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("speak_reply producer error: %s", exc)
+            finally:
+                await q.put(None)
+
+        prod = asyncio.create_task(_producer())
+        t0: float | None = None
+        sent_ms = 0
+        try:
+            while True:
+                item = await q.get()
+                if item is None:
+                    break
+                pcm, _ = item
+                for i in range(0, len(pcm), 640):
+                    chunk = pcm[i : i + 640]
+                    if len(chunk) & 1:
+                        chunk = chunk[:-1]
+                    if not chunk:
+                        continue
+                    peer.send_tts(chunk)
+                    if t_first_aud[0] is None:
+                        t_first_aud[0] = time.monotonic()
+                        if t_vad_end is not None:
+                            app["state"]["voice_timings"] = {
+                                "vad_to_stt_ms": round(((t_stt_done or t_first_aud[0]) - t_vad_end) * 1000, 1),
+                                "stt_to_first_token_ms": round(((t_first_tok[0] or t_first_aud[0]) - (t_stt_done or t_vad_end)) * 1000, 1),
+                                "first_token_to_audio_ms": round((t_first_aud[0] - (t_first_tok[0] or t_stt_done or t_vad_end)) * 1000, 1),
+                                "total_ms": round((t_first_aud[0] - t_vad_end) * 1000, 1),
+                            }
+                            log.info("Voice timings: %s", app["state"]["voice_timings"])
+                    sent_ms += 20
+                    t0 = t0 or time.monotonic()
+                    ahead = sent_ms / 1000.0 - (time.monotonic() - t0)
+                    if ahead > 0.6:
+                        await asyncio.sleep(ahead - 0.5)
+        finally:
+            prod.cancel()
+            try:
+                await prod
+            except asyncio.CancelledError:
+                pass
+            peer.send_ctrl("TTS_END")
+        return " ".join(full_reply).strip()
+
+    task = asyncio.create_task(_run())
+    if isinstance(source, WebSocketSource):
+        source.tts_task = task
+    try:
+        return await task
+    except asyncio.CancelledError:
+        return ""
+    finally:
+        if isinstance(source, WebSocketSource) and source.tts_task is task:
+            source.tts_task = None
+
+
 async def _speak_on_esp(app: web.Application, text: str) -> None:
     source = app["source"]
     loop = asyncio.get_running_loop()
-    await _send_esp_cmd(source, "FACE:SPEAKING")
     if os.environ.get("AUDIO_OUT", "esp").lower() != "esp":
+        await _send_esp_cmd(source, "FACE:SPEAKING")
         log.info("Speaking locally on Pi/Bluetooth: %s", text[:80])
         await loop.run_in_executor(None, speak_local_pi, text)
         await _send_esp_cmd(source, "FACE:HAPPY")
@@ -640,12 +784,15 @@ async def _speak_on_esp(app: web.Application, text: str) -> None:
         await _send_esp_cmd(source, "FACE:IDLE")
         return
 
-    pcm = await loop.run_in_executor(None, text_to_pcm_16k, text)
+    if isinstance(source, WebSocketSource) and source.peer and not source.peer.ws.closed:
+        await speak_reply(app, source.peer, text, is_direct_tts=True)
+        return
+
+    await _send_esp_cmd(source, "FACE:SPEAKING")
+    pcm = await tts_pcm16k_async(text) or await loop.run_in_executor(None, text_to_pcm_16k, text)
     if pcm:
         log.info("Speaking %d bytes PCM on ESP32: %s", len(pcm), text[:80])
-        if isinstance(source, WebSocketSource):
-            await source.play_pcm_async(pcm)
-        elif isinstance(source, SerialSource):
+        if isinstance(source, SerialSource):
             await loop.run_in_executor(None, source.play_pcm, pcm)
         else:
             base = source.url.replace(":81/stream", "")
@@ -695,13 +842,45 @@ async def _record_esp_mic(source, sec: int = 2) -> bytes:
     return b""
 
 
-async def process_jelly_query(app: web.Application, text: str) -> dict:
+async def process_jelly_query(
+    app: web.Application,
+    text: str,
+    *,
+    t_vad_end: float | None = None,
+    t_stt_done: float | None = None,
+) -> dict:
     source = app["source"]
     st = app["state"]
     st["busy"] = True
     try:
         await _send_esp_cmd(source, "FACE:THINKING")
-        action, model = await plan_with_tara_slm(text)
+        routed = route_fast_command(text)
+        if routed is None and os.environ.get("USE_OLLAMA", "1") != "0" and os.environ.get("AUDIO_OUT", "esp").lower() == "esp" and isinstance(source, WebSocketSource) and source.peer and not source.peer.ws.closed:
+            cleaned = re.sub(
+                r"^(hey\s+|ok\s+|hi\s+)?\b(jelly|jelli|gelly|jolly)\b[,:\s]*",
+                "",
+                text.strip(),
+                flags=re.IGNORECASE,
+            ).strip() or text
+            reply = await speak_reply(
+                app,
+                source.peer,
+                cleaned,
+                is_direct_tts=False,
+                t_vad_end=t_vad_end,
+                t_stt_done=t_stt_done,
+            )
+            if reply:
+                CONVO_HISTORY.append({"role": "user", "content": text})
+                CONVO_HISTORY.append({"role": "assistant", "content": reply})
+                if len(CONVO_HISTORY) > 12:
+                    del CONVO_HISTORY[: len(CONVO_HISTORY) - 12]
+                model = f"Local LLM ({os.environ.get('SLM_MODEL', 'qwen2.5:0.5b')})"
+                st["last_model"] = model
+                st["last_event"] = reply
+                return {"ok": True, "tool": "reply", "model": model, "reply": reply}
+
+        action, model = routed if routed is not None else await plan_with_tara_slm(text)
         tool = action.get("tool", "reply")
 
         if tool == "wake":
@@ -861,10 +1040,14 @@ async def api_speak(request: web.Request) -> web.Response:
 async def api_wake(request: web.Request) -> web.Response:
     body = await request.json()
     st = request.app["state"]
+    source = request.app["source"]
     if "enabled" in body:
         st["wake_enabled"] = bool(body["enabled"])
     else:
         st["wake_enabled"] = not st.get("wake_enabled", False)
+    if isinstance(source, WebSocketSource):
+        source.wake_enabled = st["wake_enabled"]
+        await _send_esp_cmd(source, "MIC_STREAM_ON" if st["wake_enabled"] else "MIC_STREAM_OFF")
     return web.json_response({"ok": True, "wake_enabled": st["wake_enabled"]})
 
 
@@ -901,29 +1084,52 @@ async def esp_wake_loop(app: web.Application) -> None:
     st = app["state"]
     loop = asyncio.get_running_loop()
     wake_re = re.compile(r"\b(jelly|jelli|gelly|jolly)\b", re.IGNORECASE)
+    if isinstance(source, WebSocketSource):
+        source.wake_enabled = bool(st.get("wake_enabled"))
     while True:
         try:
             if not st.get("wake_enabled") or st.get("busy"):
-                await asyncio.sleep(0.4)
+                await asyncio.sleep(0.3)
                 continue
-            pcm = await _record_esp_mic(source, sec=2)
-            if not pcm or not st.get("wake_enabled"):
-                await asyncio.sleep(0.2)
-                continue
-            transcript = await loop.run_in_executor(None, transcribe_pcm_16k, pcm)
+            if isinstance(source, WebSocketSource):
+                try:
+                    pcm = await asyncio.wait_for(source.utt_queue.get(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    continue
+                t_vad_end = time.monotonic()
+                transcript = await transcribe_pcm_16k_async(pcm)
+                t_stt_done = time.monotonic()
+            else:
+                pcm = await _record_esp_mic(source, sec=2)
+                if not pcm or not st.get("wake_enabled"):
+                    await asyncio.sleep(0.2)
+                    continue
+                t_vad_end = time.monotonic()
+                transcript = await loop.run_in_executor(None, transcribe_pcm_16k, pcm)
+                t_stt_done = time.monotonic()
             if not transcript:
                 continue
             log.info("ESP32 Mic heard: %s", transcript)
             if wake_re.search(transcript):
                 st["last_event"] = f"Heard: {transcript}"
-                res = await process_jelly_query(app, transcript)
+                res = await process_jelly_query(app, transcript, t_vad_end=t_vad_end, t_stt_done=t_stt_done)
                 if res.get("tool") == "wake":
-                    # Follow up with a 4s command recording from the ESP32 mic
                     await _send_esp_cmd(source, "FACE:LISTENING")
-                    cmd_pcm = await _record_esp_mic(source, sec=4)
-                    cmd_txt = await loop.run_in_executor(None, transcribe_pcm_16k, cmd_pcm, 60.0)
+                    if isinstance(source, WebSocketSource):
+                        try:
+                            cmd_pcm = await asyncio.wait_for(source.utt_queue.get(), timeout=5.0)
+                        except asyncio.TimeoutError:
+                            cmd_pcm = b""
+                        t2_vad = time.monotonic()
+                        cmd_txt = await transcribe_pcm_16k_async(cmd_pcm, 60.0) if cmd_pcm else ""
+                        t2_stt = time.monotonic()
+                    else:
+                        cmd_pcm = await _record_esp_mic(source, sec=4)
+                        t2_vad = time.monotonic()
+                        cmd_txt = await loop.run_in_executor(None, transcribe_pcm_16k, cmd_pcm, 60.0)
+                        t2_stt = time.monotonic()
                     if cmd_txt:
-                        await process_jelly_query(app, cmd_txt)
+                        await process_jelly_query(app, cmd_txt, t_vad_end=t2_vad, t_stt_done=t2_stt)
                     else:
                         await _send_esp_cmd(source, "FACE:IDLE")
         except asyncio.CancelledError:
