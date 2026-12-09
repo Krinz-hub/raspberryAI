@@ -7,7 +7,21 @@ from aiohttp.test_utils import TestClient, TestServer
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from peer import HDR, T_CMD, T_PING, T_PONG, T_STATUS, pack_frame
-from webrtc_server import create_app
+from webrtc_server import SilenceTracker, _parse_spotify_web_title, create_app
+
+
+def test_spotify_web_and_silence_tracker():
+    sp = _parse_spotify_web_title("Blinding Lights • The Weeknd - Spotify")
+    assert sp["title"] == "Blinding Lights"
+    assert sp["artist"] == "The Weeknd"
+    assert sp["source"] == "Spotify Web"
+
+    st = SilenceTracker(threshold_rms=20.0, hold_sec=0.05)
+    assert st.feed(b"\x00" * 640) is False
+    import time
+    time.sleep(0.06)
+    assert st.feed(b"\x00" * 640) is True
+    assert st.feed((b"\x00\x20") * 320) is False
 
 
 def test_api_and_ws_roundtrip():

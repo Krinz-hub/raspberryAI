@@ -216,6 +216,7 @@ async def run_vision(jpeg_bytes: bytes, prompt: str) -> tuple[str, str]:
                 "model": vlm,
                 "prompt": f"You are Jelly talking to Dev. Answer in 1-2 short spoken sentences: {prompt}",
                 "images": [b64],
+                "keep_alive": 0,
                 "stream": False,
             }
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as s:

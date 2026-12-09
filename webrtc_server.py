@@ -16,8 +16,6 @@ from fractions import Fraction
 
 import aiohttp
 from aiohttp import web
-from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
-from av import VideoFrame
 from PIL import Image
 
 from peer import EspPeer, HDR, T_MIC, T_PING, T_PONG, T_STATUS, T_VIDEO, pack_frame
@@ -503,40 +501,47 @@ class SerialSource:
                         pass
 
 
-def _decode_jpeg(jpeg: bytes) -> VideoFrame:
+def _decode_jpeg(jpeg: bytes):
+    from av import VideoFrame
     img = Image.open(io.BytesIO(jpeg))
     if img.mode != "RGB":
         img = img.convert("RGB")
     return VideoFrame.from_image(img)
 
 
-class ESP32CameraTrack(VideoStreamTrack):
-    """WebRTC video track backed by the shared MJPEGSource."""
+def _make_camera_track(source):
+    from aiortc import VideoStreamTrack
+    from av import VideoFrame
 
-    kind = "video"
+    class ESP32CameraTrack(VideoStreamTrack):
+        """WebRTC video track backed by the shared MJPEGSource."""
 
-    def __init__(self, source: MJPEGSource) -> None:
-        super().__init__()
-        self.source = source
-        self._last_seq = -1
-        self._start_time: float | None = None
+        kind = "video"
 
-    async def recv(self) -> VideoFrame:
-        async with self.source.cond:
-            while self.source.latest_jpeg is None or self.source.frame_seq == self._last_seq:
-                await self.source.cond.wait()
-            self._last_seq = self.source.frame_seq
-            jpeg = self.source.latest_jpeg
+        def __init__(self, src) -> None:
+            super().__init__()
+            self.source = src
+            self._last_seq = -1
+            self._start_time: float | None = None
 
-        loop = asyncio.get_running_loop()
-        frame = await loop.run_in_executor(None, _decode_jpeg, jpeg)
+        async def recv(self) -> VideoFrame:
+            async with self.source.cond:
+                while self.source.latest_jpeg is None or self.source.frame_seq == self._last_seq:
+                    await self.source.cond.wait()
+                self._last_seq = self.source.frame_seq
+                jpeg = self.source.latest_jpeg
 
-        now = time.monotonic()
-        if self._start_time is None:
-            self._start_time = now
-        frame.pts = int((now - self._start_time) * 90000)
-        frame.time_base = Fraction(1, 90000)
-        return frame
+            loop = asyncio.get_running_loop()
+            frame = await loop.run_in_executor(None, _decode_jpeg, jpeg)
+
+            now = time.monotonic()
+            if self._start_time is None:
+                self._start_time = now
+            frame.pts = int((now - self._start_time) * 90000)
+            frame.time_base = Fraction(1, 90000)
+            return frame
+
+    return ESP32CameraTrack(source)
 
 
 async def index(request: web.Request) -> web.Response:
@@ -569,7 +574,9 @@ async def _music_ctl(app: web.Application, enable: bool) -> None:
     if enable:
         if not app.get("audio_stream_task") or app["audio_stream_task"].done():
             esp_ip = await asyncio.to_thread(_resolve_esp_ip, source)
-            app["audio_stream_task"] = asyncio.create_task(_music_udp_streamer(esp_ip))
+            peer = source.peer if isinstance(source, WebSocketSource) else None
+            link = source.esp_state.get("link", "LAN") if isinstance(source, WebSocketSource) else "LAN"
+            app["audio_stream_task"] = asyncio.create_task(_music_udp_streamer(esp_ip, peer=peer, link=link, app=app))
     else:
         if app.get("audio_stream_task"):
             app["audio_stream_task"].cancel()
@@ -1274,6 +1281,42 @@ async def _osa(script: str, timeout: float = 1.0) -> str:
         return ""
 
 
+def _parse_spotify_web_title(raw_title: str) -> dict:
+    clean = re.sub(r"\s*[-–|]\s*Spotify.*$", "", raw_title).strip()
+    if " • " in clean:
+        title, artist = clean.split(" • ", 1)
+    elif " - " in clean:
+        title, artist = clean.split(" - ", 1)
+    else:
+        title, artist = clean or "Spotify Web", "Spotify"
+    return {"playing": True, "source": "Spotify Web", "title": title.strip(), "artist": artist.strip(), "art_url": ""}
+
+
+class SilenceTracker:
+    """Tracks prolonged audio silence to detect paused browser media."""
+
+    def __init__(self, threshold_rms: float = 15.0, hold_sec: float = 4.0) -> None:
+        self.threshold_rms = threshold_rms
+        self.hold_sec = hold_sec
+        self._silent_since: float | None = None
+        self.is_silent = False
+
+    def feed(self, pcm: bytes) -> bool:
+        import numpy as np
+        arr = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
+        rms = float(np.sqrt(np.mean(arr * arr))) if len(arr) else 0.0
+        now = time.monotonic()
+        if rms < self.threshold_rms:
+            if self._silent_since is None:
+                self._silent_since = now
+            elif now - self._silent_since >= self.hold_sec:
+                self.is_silent = True
+        else:
+            self._silent_since = None
+            self.is_silent = False
+        return self.is_silent
+
+
 def _parse_yt_title(raw_title: str, url: str) -> dict:
     raw_title = re.sub(r"\s*-\s*(YouTube Music|YouTube)$", "", raw_title).strip()
     raw_title = re.sub(r"^\(\d+\)\s*", "", raw_title).strip()
@@ -1314,6 +1357,8 @@ if application "Google Chrome" is running then
         set u to URL of t
         if u contains "youtube.com/watch" or u contains "music.youtube.com/watch" then
           return "YouTube||" & title of t & "||" & u & "||"
+        else if u contains "open.spotify.com" then
+          return "SpotifyWeb||" & title of t & "||" & u & "||"
         end if
       end repeat
     end repeat
@@ -1326,6 +1371,8 @@ if application "Safari" is running then
         set u to URL of t
         if u contains "youtube.com/watch" or u contains "music.youtube.com/watch" then
           return "YouTube||" & name of t & "||" & u & "||"
+        else if u contains "open.spotify.com" then
+          return "SpotifyWeb||" & name of t & "||" & u & "||"
         end if
       end repeat
     end repeat
@@ -1339,6 +1386,8 @@ return ""
             src = parts[0]
             if src == "YouTube":
                 return _parse_yt_title(parts[1], parts[2] if len(parts) > 2 else "")
+            if src == "SpotifyWeb":
+                return _parse_spotify_web_title(parts[1])
             return {
                 "playing": True,
                 "source": src,
@@ -1446,7 +1495,7 @@ def _resolve_esp_ip(source) -> str:
     return "10.42.0.74"
 
 
-async def _music_udp_streamer(esp_ip: str) -> None:
+async def _music_udp_streamer(esp_ip: str, peer=None, link: str = "LAN", app: web.Application | None = None) -> None:
     import shutil
     import socket
     cmd = None
@@ -1467,19 +1516,28 @@ async def _music_udp_streamer(esp_ip: str) -> None:
             ]
     if not cmd:
         return
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    use_wss = (link == "FUNNEL" or not esp_ip or os.environ.get("MUSIC_TRANSPORT", "") == "wss") and peer is not None and not peer.ws.closed
+    sock = None if use_wss else socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     loop = asyncio.get_running_loop()
     seq = 0
     backoff = 0.5
+    silence = SilenceTracker()
     try:
         while True:
             proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE)
-            log.info("Streaming paced 20ms music (%s) -> ESP32 UDP %s:8888", cmd[0], esp_ip)
+            log.info("Streaming paced 20ms music (%s) via %s", cmd[0], "WSS" if use_wss else f"UDP {esp_ip}:8888")
             nxt = loop.time()
             try:
                 while proc.stdout:
                     pcm = await asyncio.wait_for(proc.stdout.readexactly(640), timeout=2.0)
-                    sock.sendto(struct.pack("<H", seq & 0xFFFF) + pcm, (esp_ip, 8888))
+                    was_silent = silence.is_silent
+                    now_silent = silence.feed(pcm)
+                    if app is not None and now_silent != was_silent:
+                        app["state"]["music_audio_silent"] = now_silent
+                    if use_wss and peer is not None and not peer.ws.closed:
+                        peer.send_music(pcm, seq)
+                    elif sock is not None:
+                        sock.sendto(struct.pack("<H", seq & 0xFFFF) + pcm, (esp_ip, 8888))
                     seq = (seq + 1) & 0xFFFF
                     backoff = 0.5
                     nxt += 0.020
@@ -1502,8 +1560,9 @@ async def _music_udp_streamer(esp_ip: str) -> None:
     except asyncio.CancelledError:
         pass
     finally:
-        sock.close()
-        log.info("Stopped system music -> ESP32 UDP audio stream")
+        if sock is not None:
+            sock.close()
+        log.info("Stopped system music -> ESP32 audio stream")
 
 
 async def _apply_music_info(app: web.Application, info: dict, state_ctx: dict) -> None:
@@ -1595,11 +1654,13 @@ async def offer(request: web.Request) -> web.Response:
     default_webrtc = "0" if sys.platform.startswith("linux") else "1"
     if os.environ.get("ENABLE_WEBRTC", default_webrtc) != "1":
         return web.json_response({"ok": False, "error": "WebRTC disabled; use /stream.mjpg"}, status=503)
+    from aiortc import RTCPeerConnection, RTCSessionDescription
+
     params = await request.json()
     sdp = RTCSessionDescription(sdp=params["sdp"], type=params["type"])
 
     pc = RTCPeerConnection()
-    pcs: set[RTCPeerConnection] = request.app["pcs"]
+    pcs: set = request.app["pcs"]
     pcs.add(pc)
 
     @pc.on("connectionstatechange")
@@ -1609,7 +1670,7 @@ async def offer(request: web.Request) -> web.Response:
             await pc.close()
             pcs.discard(pc)
 
-    pc.addTrack(ESP32CameraTrack(request.app["source"]))
+    pc.addTrack(_make_camera_track(request.app["source"]))
     await pc.setRemoteDescription(sdp)
     answer = await pc.createAnswer()
     await pc.setLocalDescription(answer)

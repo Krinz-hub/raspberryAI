@@ -150,6 +150,30 @@ void drawStarSparkle(GFXcanvas16 &c, int cx, int cy, int r, uint16_t col) {
 static String musicTitle = "Retro Vinyl";
 static String musicArtist = "Jelly DJ";
 
+static volatile float g_vu[10] = {0};
+
+void updateGoertzelVU(const int16_t *pcm, int n) {
+  static const float freqs[10] = {80, 140, 240, 400, 680, 1100, 1800, 3000, 4800, 7200};
+  static float coeffs[10];
+  static bool init = false;
+  if (!init) {
+    for (int b = 0; b < 10; b++) coeffs[b] = 2.0f * cosf(2.0f * 3.14159265f * freqs[b] / 16000.0f);
+    init = true;
+  }
+  for (int b = 0; b < 10; b++) {
+    float c = coeffs[b], q0 = 0, q1 = 0, q2 = 0;
+    for (int i = 0; i < n; i++) {
+      q0 = c * q1 - q2 + (float)pcm[i];
+      q2 = q1;
+      q1 = q0;
+    }
+    float mag = sqrtf(fabsf(q1 * q1 + q2 * q2 - c * q1 * q2)) / (float)n;
+    float lvl = min(30.0f, mag / 180.0f);
+    float cur = g_vu[b] * 0.78f;
+    g_vu[b] = (lvl > cur) ? lvl : cur;
+  }
+}
+
 void drawMusicScreen(GFXcanvas16 &c, uint32_t tick) {
   // Design A: Classic Vinyl Turntable + Song Ticker + Blue/Green VU Equalizer (no face)
   int cx = 36, cy = 48, rOuter = 29;
@@ -192,9 +216,9 @@ void drawMusicScreen(GFXcanvas16 &c, uint32_t tick) {
   c.setCursor(72, 49);
   c.print(a);
 
-  // Bottom: Blue & Green 10-bar VU Equalizer
+  // Bottom: Blue & Green 10-bar audio-reactive Goertzel VU Equalizer
   for (int b = 0; b < 10; b++) {
-    int bh = 4 + (int)(fabsf(sinf(tick * 0.42f + b * 0.68f)) * 26.0f);
+    int bh = max(3, (int)g_vu[b]);
     int x = 10 + b * 14;
     for (int seg = 0; seg < bh; seg += 4) {
       uint16_t sCol = (seg >= 18) ? 0x07E0 : ((seg >= 10) ? 0x07FF : 0x041F);
@@ -708,6 +732,7 @@ void audioPlayTask(void *param) {
       continue;
     }
     ring.read((uint8_t *)mono, sizeof(mono));
+    if (faceState == FACE_MUSIC) updateGoertzelVU(mono, 320);
     uint32_t acc = 0;
     for (int i = 0; i < 320; i++) {
       int32_t v = ((int32_t)mono[i] * 3) >> 1;
@@ -1283,6 +1308,14 @@ void onWsEvent(WStype_t type, uint8_t *payload, size_t length) {
         g_ttsActive = true;
         lastTtsRxMs = millis();
         ringWriteSafe(body, bodyLen);
+      } else if (msgType == WS_T_MUSIC && bodyLen > 0) {
+        if (!g_ttsActive) {
+          if (ring.available() > HIGH_WATER_BYTES) {
+            g_drops++;
+          } else {
+            ringWriteSafe(body, bodyLen);
+          }
+        }
       } else if (msgType == WS_T_FLUSH) {
         ring.flushReq = true;
       } else if (msgType == WS_T_PONG && bodyLen >= 4) {
