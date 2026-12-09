@@ -510,8 +510,18 @@ async def health(request: web.Request) -> web.Response:
     )
 
 
+async def sync_video_state(app: web.Application) -> None:
+    st = app["state"]
+    source = app["source"]
+    if not isinstance(source, WebSocketSource):
+        return
+    want = st.get("video_viewers", 0) > 0 or st.get("vision_needed", False)
+    await _send_esp_cmd(source, "WS_VID_ON" if want else "WS_VID_OFF")
+
+
 async def mjpeg_stream(request: web.Request) -> web.StreamResponse:
     source = request.app["source"]
+    st = request.app["state"]
     resp = web.StreamResponse(
         status=200,
         headers={
@@ -520,6 +530,8 @@ async def mjpeg_stream(request: web.Request) -> web.StreamResponse:
         },
     )
     await resp.prepare(request)
+    st["video_viewers"] = st.get("video_viewers", 0) + 1
+    await sync_video_state(request.app)
     last_seq = -1
     try:
         while True:
@@ -534,6 +546,9 @@ async def mjpeg_stream(request: web.Request) -> web.StreamResponse:
             await resp.write(hdr + jpeg + b"\r\n")
     except (asyncio.CancelledError, ConnectionResetError):
         pass
+    finally:
+        st["video_viewers"] = max(0, st.get("video_viewers", 1) - 1)
+        await sync_video_state(request.app)
     return resp
 
 
@@ -651,7 +666,7 @@ async def api_cmd(request: web.Request) -> web.Response:
         "FACE:SPEAKING", "FACE:HAPPY", "FACE:SLEEPY", "FACE:SLEEPING",
         "FACE:RECORDING", "FACE:BLUSH", "FACE:ANGRY", "FACE:BLINK", "FACE:MUSIC", "FACE:RANDOM",
     }
-    if cmd not in allowed:
+    if cmd not in allowed and not (cmd.startswith("FPS:") or cmd.startswith("Q:")):
         return web.json_response({"ok": False, "error": "invalid cmd"}, status=400)
     ok = await _send_esp_cmd(request.app["source"], cmd)
     if not ok:
@@ -1193,6 +1208,9 @@ async def music_watch_loop(app: web.Application) -> None:
 
 
 async def offer(request: web.Request) -> web.Response:
+    default_webrtc = "0" if sys.platform.startswith("linux") else "1"
+    if os.environ.get("ENABLE_WEBRTC", default_webrtc) != "1":
+        return web.json_response({"ok": False, "error": "WebRTC disabled; use /stream.mjpg"}, status=503)
     params = await request.json()
     sdp = RTCSessionDescription(sdp=params["sdp"], type=params["type"])
 

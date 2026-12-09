@@ -562,6 +562,9 @@ static unsigned long lastWsFrameMs = 0;
 static bool serialStreamMode = false;
 static bool camVflip = true;
 static bool camHmirror = false;
+static QueueHandle_t camQ = nullptr;
+volatile uint8_t g_jpegQuality = 22;
+volatile uint8_t g_fpsCap = 20;
 
 #define AUDIO_RING_SIZE 262144
 static uint8_t *audioRing = nullptr;
@@ -1242,6 +1245,9 @@ bool initBestCamera() {
   return camOk;
 }
 
+void camTask(void *param);
+void netVideoTask(void *param);
+
 void setup() {
   Serial.setRxBufferSize(8192);
   Serial.begin(2000000);
@@ -1268,9 +1274,12 @@ void setup() {
 
   audioRing = (uint8_t *)ps_malloc(AUDIO_RING_SIZE);
   wsTxBuf = (uint8_t *)ps_malloc(65536 + 8);
+  camQ = xQueueCreate(1, sizeof(camera_fb_t *));
   audioRingMutex = xSemaphoreCreateMutex();
   initAudio();
-  xTaskCreatePinnedToCore(audioPlayTask, "audioPlay", 4096, nullptr, 2, nullptr, 1);
+  xTaskCreatePinnedToCore(audioPlayTask, "audioPlay", 4096, nullptr, 6, nullptr, 1);
+  xTaskCreatePinnedToCore(camTask, "cam", 4096, nullptr, 4, nullptr, 1);
+  xTaskCreatePinnedToCore(netVideoTask, "vid", 6144, nullptr, 3, nullptr, 0);
   faceState = FACE_IDLE;
 
   server.on("/", []() {
@@ -1532,6 +1541,7 @@ void handleSerialCommand(const String &cmd) {
   } else if (cmd == "CAM_OFF") {
     cameraEnabled = false;
     wsVideoEnabled = false;
+    vTaskDelay(pdMS_TO_TICKS(60));
     if (tftMode == TFT_CAM)
       setTftMode(TFT_FACE);
     esp_camera_deinit();
@@ -1539,6 +1549,15 @@ void handleSerialCommand(const String &cmd) {
     if (!cameraEnabled) {
       cameraEnabled = initBestCamera();
     }
+  } else if (cmd.startsWith("FPS:")) {
+    int f = constrain(cmd.substring(4).toInt(), 4, 30);
+    g_fpsCap = (uint8_t)f;
+  } else if (cmd.startsWith("Q:")) {
+    int q = constrain(cmd.substring(2).toInt(), 10, 60);
+    g_jpegQuality = (uint8_t)q;
+    sensor_t *s = esp_camera_sensor_get();
+    if (s)
+      s->set_quality(s, g_jpegQuality);
   } else if (cmd == "SNAP") {
     if (wsConnected && cameraEnabled) {
       camera_fb_t *fb = esp_camera_fb_get();
@@ -1645,6 +1664,108 @@ void handleSerialCommand(const String &cmd) {
   }
 }
 
+void adaptDown() {
+  if (g_jpegQuality < 40) {
+    g_jpegQuality += 4;
+    sensor_t *s = esp_camera_sensor_get();
+    if (s) s->set_quality(s, g_jpegQuality);
+  } else if (g_fpsCap > 8) {
+    g_fpsCap -= 2;
+  }
+}
+
+void adaptUp() {
+  uint8_t maxFps = (g_link == LINK_FUNNEL) ? 10 : 25;
+  uint8_t minQ = (g_link == LINK_FUNNEL) ? 30 : 18;
+  if (g_fpsCap < maxFps) {
+    g_fpsCap += 2;
+  } else if (g_jpegQuality > minQ) {
+    g_jpegQuality -= 2;
+    sensor_t *s = esp_camera_sensor_get();
+    if (s) s->set_quality(s, g_jpegQuality);
+  }
+}
+
+void netVideoTask(void *param) {
+  uint32_t slow = 0;
+  for (;;) {
+    camera_fb_t *fb = nullptr;
+    if (!camQ || xQueueReceive(camQ, &fb, pdMS_TO_TICKS(100)) != pdTRUE || !fb) {
+      continue;
+    }
+    if (wsConnected && wsVideoEnabled && fb->len <= 65536) {
+      unsigned long t0 = millis();
+      wsSendFrame(WS_T_VIDEO, fb->buf, fb->len, wsVideoSeq++);
+      unsigned long dt = millis() - t0;
+      if (dt > 45) {
+        if (++slow >= 3) { adaptDown(); slow = 0; }
+      } else if (dt < 12 && ++slow >= 60) {
+        adaptUp();
+        slow = 0;
+      }
+    }
+    esp_camera_fb_return(fb);
+  }
+}
+
+void camTask(void *param) {
+  unsigned long lastMs = 0;
+  for (;;) {
+    bool needHttp = streamClient && streamClient.connected();
+    bool needTftCam = (tftReady && tftMode == TFT_CAM);
+    bool needWs = wsConnected && wsVideoEnabled;
+    if (!cameraEnabled || !(needHttp || serialStreamMode || needTftCam || needWs)) {
+      vTaskDelay(pdMS_TO_TICKS(25));
+      continue;
+    }
+    uint32_t cap = g_fpsCap > 0 ? g_fpsCap : 20;
+    if (g_link == LINK_FUNNEL && needWs && !serialStreamMode && !needTftCam) {
+      cap = min((uint32_t)cap, (uint32_t)10);
+    }
+    uint32_t minGap = serialStreamMode ? 0 : (1000 / cap);
+    camera_fb_t *fb = esp_camera_fb_get();
+    if (!fb) {
+      vTaskDelay(1);
+      continue;
+    }
+    unsigned long now = millis();
+    if (minGap > 0 && (now - lastMs < minGap)) {
+      esp_camera_fb_return(fb);
+      vTaskDelay(1);
+      continue;
+    }
+    lastMs = now;
+
+    if (needTftCam && fb->len <= 65536) {
+      if (xSemaphoreTake(tftMutex, 0) == pdTRUE) {
+        memcpy(tftJpgBuf, fb->buf, fb->len);
+        tftJpgLen = fb->len;
+        tftHasNewFrame = true;
+        xSemaphoreGive(tftMutex);
+        if (tftTaskHandle)
+          xTaskNotifyGive(tftTaskHandle);
+      }
+    }
+    if (needHttp) {
+      sendHttpFrame(streamClient, fb);
+    }
+    if (serialStreamMode) {
+      sendSerialFrame(fb);
+    }
+    if (needWs && camQ) {
+      camera_fb_t *old = nullptr;
+      if (xQueueReceive(camQ, &old, 0) == pdTRUE && old) {
+        esp_camera_fb_return(old);
+      }
+      if (xQueueSend(camQ, &fb, 0) != pdTRUE) {
+        esp_camera_fb_return(fb);
+      }
+    } else {
+      esp_camera_fb_return(fb);
+    }
+  }
+}
+
 void loop() {
   server.handleClient();
   if (wsNeedReselect && !wsConnected && millis() - wsLastSelectMs > 5000) {
@@ -1703,38 +1824,5 @@ void loop() {
   }
 
   bool needHttp = streamClient && streamClient.connected();
-  bool needTftCam = (tftReady && tftMode == TFT_CAM);
-  uint32_t wsInterval = (g_link == LINK_FUNNEL) ? 100 : 50;
-  bool needWsFrame = wsConnected && wsVideoEnabled && (millis() - lastWsFrameMs >= wsInterval);
-  if (cameraEnabled && (needHttp || serialStreamMode || needTftCam || needWsFrame)) {
-    camera_fb_t *fb = esp_camera_fb_get();
-    if (fb) {
-      if (needTftCam && fb->len <= 65536) {
-        if (xSemaphoreTake(tftMutex, 0) == pdTRUE) {
-          memcpy(tftJpgBuf, fb->buf, fb->len);
-          tftJpgLen = fb->len;
-          tftHasNewFrame = true;
-          xSemaphoreGive(tftMutex);
-          if (tftTaskHandle)
-            xTaskNotifyGive(tftTaskHandle);
-        }
-      }
-      if (needHttp) {
-        sendHttpFrame(streamClient, fb);
-      }
-      if (serialStreamMode) {
-        sendSerialFrame(fb);
-      }
-      if (needWsFrame && fb->len <= 65536) {
-        lastWsFrameMs = millis();
-        webSocket.loop();
-        wsSendFrame(WS_T_VIDEO, fb->buf, fb->len, wsVideoSeq++);
-        webSocket.loop();
-      }
-      esp_camera_fb_return(fb);
-    }
-    yield();
-  } else {
-    delay(5);
-  }
+  delay(needHttp ? 2 : 5);
 }
