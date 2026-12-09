@@ -217,6 +217,7 @@ class WebSocketSource:
                                 "vflip": bool(payload.get("vflip", True)),
                                 "hmirror": bool(payload.get("hmirror", False)),
                                 "cam": bool(payload.get("cam", True)),
+                                "ip": payload.get("ip", ""),
                                 "cmd": payload.get("cmd", ""),
                             }
                     except Exception:
@@ -582,7 +583,7 @@ async def _speak_on_esp(app: web.Application, text: str) -> None:
     source = app["source"]
     loop = asyncio.get_running_loop()
     await _send_esp_cmd(source, "FACE:SPEAKING")
-    if os.environ.get("AUDIO_OUT", "pi").lower() != "esp":
+    if os.environ.get("AUDIO_OUT", "esp").lower() != "esp":
         log.info("Speaking locally on Pi/Bluetooth: %s", text[:80])
         await loop.run_in_executor(None, speak_local_pi, text)
         await _send_esp_cmd(source, "FACE:HAPPY")
@@ -1079,16 +1080,27 @@ def _resolve_esp_ip(source) -> str:
 async def _music_udp_streamer(esp_ip: str) -> None:
     import shutil
     import socket
-    if sys.platform != "darwin" or not shutil.which("ffmpeg"):
+    cmd = None
+    if sys.platform == "darwin" and shutil.which("ffmpeg"):
+        cmd = [
+            "ffmpeg", "-nostdin", "-loglevel", "quiet",
+            "-f", "avfoundation", "-i", ":BlackHole 2ch",
+            "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1",
+        ]
+    elif sys.platform.startswith("linux"):
+        if shutil.which("parec"):
+            cmd = ["parec", "--raw", "--format=s16le", "--rate=16000", "--channels=1", "-d", "@DEFAULT_MONITOR@"]
+        elif shutil.which("ffmpeg"):
+            cmd = [
+                "ffmpeg", "-nostdin", "-loglevel", "quiet",
+                "-f", "pulse", "-i", "default.monitor",
+                "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1",
+            ]
+    if not cmd:
         return
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    proc = await asyncio.create_subprocess_exec(
-        "ffmpeg", "-nostdin", "-loglevel", "quiet",
-        "-f", "avfoundation", "-i", ":BlackHole 2ch",
-        "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1",
-        stdout=asyncio.subprocess.PIPE,
-    )
-    log.info("Streaming BlackHole 2ch audio -> ESP32 UDP %s:8888", esp_ip)
+    proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE)
+    log.info("Streaming system music (%s) -> ESP32 UDP %s:8888", cmd[0], esp_ip)
     try:
         while proc.stdout:
             chunk = await proc.stdout.read(1024)
@@ -1105,7 +1117,7 @@ async def _music_udp_streamer(esp_ip: str) -> None:
             except asyncio.TimeoutError:
                 proc.kill()
         sock.close()
-        log.info("Stopped BlackHole 2ch -> ESP32 UDP audio stream")
+        log.info("Stopped system music -> ESP32 UDP audio stream")
 
 
 async def music_watch_loop(app: web.Application) -> None:

@@ -118,7 +118,7 @@ Environment=ESP_WS_TOKEN=$ESP_WS_TOKEN
 Environment=WAKE_WORD=$WAKE_WORD
 Environment=USE_OLLAMA=1
 Environment=SLM_MODEL=$OLLAMA_MODEL
-Environment=AUDIO_OUT=pi
+Environment=AUDIO_OUT=esp
 ExecStart=$REPO_DIR/start.sh
 Restart=always
 RestartSec=3
