@@ -1059,35 +1059,94 @@ async def api_music(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "music": st["music"]})
 
 
+def _resolve_esp_ip(source) -> str:
+    import subprocess
+    if os.environ.get("ESP_IP"):
+        return os.environ["ESP_IP"]
+    es = getattr(source, "esp_state", None)
+    if isinstance(es, dict) and es.get("ip") and es["ip"] != "0.0.0.0":
+        return es["ip"]
+    try:
+        out = subprocess.check_output(["arp", "-a"], text=True, timeout=1.5)
+        m = re.search(r"\((\d+\.\d+\.\d+\.\d+)\)\s+at\s+dc:0?a:69:c6:68:cc", out, re.IGNORECASE)
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return "10.42.0.74"
+
+
+async def _music_udp_streamer(esp_ip: str) -> None:
+    import shutil
+    import socket
+    if sys.platform != "darwin" or not shutil.which("ffmpeg"):
+        return
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-nostdin", "-loglevel", "quiet",
+        "-f", "avfoundation", "-i", ":BlackHole 2ch",
+        "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1",
+        stdout=asyncio.subprocess.PIPE,
+    )
+    log.info("Streaming BlackHole 2ch audio -> ESP32 UDP %s:8888", esp_ip)
+    try:
+        while proc.stdout:
+            chunk = await proc.stdout.read(1024)
+            if not chunk:
+                break
+            sock.sendto(chunk, (esp_ip, 8888))
+    except asyncio.CancelledError:
+        pass
+    finally:
+        if proc.returncode is None:
+            proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=1.5)
+            except asyncio.TimeoutError:
+                proc.kill()
+        sock.close()
+        log.info("Stopped BlackHole 2ch -> ESP32 UDP audio stream")
+
+
 async def music_watch_loop(app: web.Application) -> None:
-    """Detect Spotify/MPRIS playback and sync Retro Vinyl Music Mode on UI & ESP32."""
+    """Detect Spotify/MPRIS playback and sync Retro Vinyl Music Mode + BlackHole UDP audio."""
     loop = asyncio.get_running_loop()
     source = app["source"]
     st = app["state"]
     was_playing = False
     last_track = ""
-    while True:
-        try:
-            await asyncio.sleep(2.5)
-            if st.get("music_manual"):
-                was_playing = True
-                continue
-            info = await loop.run_in_executor(None, _query_now_playing)
-            st["music"] = info
-            track_key = f"{info.get('title','')}|{info.get('artist','')}"
-            if info["playing"] and (not was_playing or track_key != last_track):
-                last_track = track_key
-                await _send_esp_cmd(source, f"TRACK:{track_key}")
-                await _send_esp_cmd(source, "FACE:MUSIC")
-                st["last_event"] = f"Now Playing: {info['title']} - {info['artist']}"
-            elif not info["playing"] and was_playing:
-                last_track = ""
-                await _send_esp_cmd(source, "FACE:IDLE")
-            was_playing = info["playing"]
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            log.debug("Music watch error: %s", exc)
+    try:
+        while True:
+            try:
+                await asyncio.sleep(2.5)
+                if st.get("music_manual"):
+                    was_playing = True
+                    continue
+                info = await loop.run_in_executor(None, _query_now_playing)
+                st["music"] = info
+                track_key = f"{info.get('title','')}|{info.get('artist','')}"
+                if info["playing"] and (not was_playing or track_key != last_track):
+                    last_track = track_key
+                    await _send_esp_cmd(source, f"TRACK:{track_key}")
+                    await _send_esp_cmd(source, "FACE:MUSIC")
+                    st["last_event"] = f"Now Playing: {info['title']} - {info['artist']}"
+                    if not app.get("audio_stream_task") or app["audio_stream_task"].done():
+                        esp_ip = await loop.run_in_executor(None, _resolve_esp_ip, source)
+                        app["audio_stream_task"] = asyncio.create_task(_music_udp_streamer(esp_ip))
+                elif not info["playing"] and was_playing:
+                    last_track = ""
+                    if app.get("audio_stream_task"):
+                        app["audio_stream_task"].cancel()
+                        app["audio_stream_task"] = None
+                    await _send_esp_cmd(source, "FACE:IDLE")
+                was_playing = info["playing"]
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.debug("Music watch error: %s", exc)
+    finally:
+        if app.get("audio_stream_task"):
+            app["audio_stream_task"].cancel()
 
 
 async def offer(request: web.Request) -> web.Response:

@@ -8,6 +8,7 @@
 #include <WebServer.h>
 #include <WebSocketsClient.h>
 #include <WiFi.h>
+#include <WiFiUdp.h>
 #include <math.h>
 #include <strings.h>
 
@@ -522,6 +523,7 @@ static const CamPins PINS_XIAO_S3 = {-1,
 static WebServer server(80);
 static WiFiServer streamServer(81);
 static WiFiClient streamClient;
+static WiFiUDP audioUdp;
 static WebSocketsClient webSocket;
 static Preferences prefs;
 static String funnelHost =
@@ -580,12 +582,14 @@ void audioPlayTask(void *param) {
           playing = true;
           audioReadyToPlay = false;
           audioReceiving = false;
-          preSpeakFace = (faceState == FACE_SPEAKING || faceState == FACE_THINKING ||
-                          faceState == FACE_LISTENING || faceState == FACE_SCANNING)
-                             ? FACE_IDLE
-                             : faceState;
-          faceRevertAtMs = 0;
-          faceState = FACE_SPEAKING;
+          if (faceState != FACE_MUSIC) {
+            preSpeakFace = (faceState == FACE_SPEAKING || faceState == FACE_THINKING ||
+                            faceState == FACE_LISTENING || faceState == FACE_SCANNING)
+                               ? FACE_IDLE
+                               : faceState;
+            faceRevertAtMs = 0;
+            faceState = FACE_SPEAKING;
+          }
           lastActivityMs = millis();
         }
       }
@@ -602,9 +606,11 @@ void audioPlayTask(void *param) {
       } else if (playing && avail < 2) {
         playing = false;
         lastActivityMs = millis();
-        faceState = FACE_HAPPY;
-        faceRevertTarget = preSpeakFace;
-        faceRevertAtMs = millis() + 900;
+        if (faceState != FACE_MUSIC) {
+          faceState = FACE_HAPPY;
+          faceRevertTarget = preSpeakFace;
+          faceRevertAtMs = millis() + 900;
+        }
       }
       xSemaphoreGive(audioRingMutex);
     }
@@ -1026,6 +1032,7 @@ void sendWsStatus(const String &lastCmd) {
                 ",\"vflip\":" + (camVflip ? "true" : "false") +
                 ",\"hmirror\":" + (camHmirror ? "true" : "false") +
                 ",\"cam\":" + (cameraEnabled ? "true" : "false") +
+                ",\"ip\":\"" + WiFi.localIP().toString() + "\"" +
                 ",\"cmd\":\"" + lastCmd + "\"}";
   webSocket.sendTXT(json);
 }
@@ -1238,6 +1245,7 @@ void setup() {
   });
   server.begin();
   streamServer.begin();
+  audioUdp.begin(8888);
 
   prefs.begin("jelly", false);
   funnelHost =
@@ -1510,6 +1518,18 @@ void loop() {
     cmd.trim();
     if (cmd.length() > 0) {
       handleSerialCommand(cmd);
+    }
+  }
+
+  for (int up = 0; up < 4; up++) {
+    int pktLen = audioUdp.parsePacket();
+    if (pktLen <= 0)
+      break;
+    static uint8_t udpBuf[1460];
+    int r = audioUdp.read(udpBuf, min(pktLen, (int)sizeof(udpBuf)));
+    if (r > 0) {
+      audioRingPush(udpBuf, r);
+      audioReadyToPlay = true;
     }
   }
 
