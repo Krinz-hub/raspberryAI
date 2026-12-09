@@ -1641,6 +1641,44 @@ async def on_shutdown(app: web.Application) -> None:
     app["pcs"].clear()
 
 
+def create_app(*, ws_mode: bool = True, serial_port: str = "", url: str = "") -> web.Application:
+    app = web.Application()
+    app["pcs"] = set()
+    app["state"] = {
+        "busy": False,
+        "last_event": "",
+        "last_model": "Jelly: Idle",
+        "wake_enabled": os.environ.get("WAKE_WORD", "0") == "1",
+    }
+    ws_source = WebSocketSource()
+    if serial_port:
+        app["source"] = SerialSource(serial_port)
+    elif ws_mode:
+        app["source"] = ws_source
+    else:
+        app["source"] = MJPEGSource(url or os.environ.get("ESP32_STREAM_URL", "http://10.42.0.74:81/stream"))
+    app.on_startup.append(on_startup)
+    app.on_shutdown.append(on_shutdown)
+
+    app.router.add_get("/", index)
+    app.router.add_get("/health", health)
+    app.router.add_get("/stream.mjpg", mjpeg_stream)
+    app.router.add_get("/ws/esp", ws_source.handle_ws)
+    app.router.add_get("/api/stats", api_stats)
+    app.router.add_post("/api/cmd", api_cmd)
+    app.router.add_post("/api/ask", api_ask)
+    app.router.add_post("/api/photo", api_photo)
+    app.router.add_get("/api/captures", api_captures)
+    app.router.add_delete("/api/captures/{name}", api_delete_capture)
+    app.router.add_static("/captures", CAPTURES_DIR, show_index=False)
+    app.router.add_post("/api/speak", api_speak)
+    app.router.add_post("/api/wake", api_wake)
+    app.router.add_post("/api/listen", api_listen)
+    app.router.add_post("/api/music", api_music)
+    app.router.add_post("/offer", offer)
+    return app
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="ESP32-CAM WebRTC Bridge")
     parser.add_argument(
@@ -1663,41 +1701,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args()
 
-    app = web.Application()
-    app["pcs"] = set()
-    app["state"] = {
-        "busy": False,
-        "last_event": "",
-        "last_model": "Jelly: Idle",
-        "wake_enabled": os.environ.get("WAKE_WORD", "0") == "1",
-    }
-    ws_source = WebSocketSource()
-    if args.serial:
-        app["source"] = SerialSource(args.serial)
-    elif args.ws:
-        app["source"] = ws_source
-    else:
-        app["source"] = MJPEGSource(args.url)
-    app.on_startup.append(on_startup)
-    app.on_shutdown.append(on_shutdown)
-
-    app.router.add_get("/", index)
-    app.router.add_get("/health", health)
-    app.router.add_get("/stream.mjpg", mjpeg_stream)
-    app.router.add_get("/ws/esp", ws_source.handle_ws)
-    app.router.add_get("/api/stats", api_stats)
-    app.router.add_post("/api/cmd", api_cmd)
-    app.router.add_post("/api/ask", api_ask)
-    app.router.add_post("/api/photo", api_photo)
-    app.router.add_get("/api/captures", api_captures)
-    app.router.add_delete("/api/captures/{name}", api_delete_capture)
-    app.router.add_static("/captures", CAPTURES_DIR, show_index=False)
-    app.router.add_post("/api/speak", api_speak)
-    app.router.add_post("/api/wake", api_wake)
-    app.router.add_post("/api/listen", api_listen)
-    app.router.add_post("/api/music", api_music)
-    app.router.add_post("/offer", offer)
-
+    app = create_app(ws_mode=args.ws, serial_port=args.serial, url=args.url)
     log.info("Starting WebRTC server at http://%s:%d (source=%s)", args.host, args.port, args.url)
     web.run_app(app, host=args.host, port=args.port)
 
