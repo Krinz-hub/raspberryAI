@@ -1,11 +1,13 @@
 import argparse
 import asyncio
+import fcntl
 import io
 import json
 import logging
 import os
 import select
 import struct
+import sys
 import termios
 import threading
 import time
@@ -330,8 +332,9 @@ class SerialSource:
                 fd = os.open(self.port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
                 self._fd = fd
                 attrs = termios.tcgetattr(fd)
-                attrs[4] = termios.B115200
-                attrs[5] = termios.B115200
+                baud = getattr(termios, "B921600", termios.B230400)
+                attrs[4] = baud
+                attrs[5] = baud
                 attrs[2] = (
                     (attrs[2] & ~termios.PARENB & ~termios.CSTOPB & ~termios.CSIZE)
                     | termios.CS8
@@ -342,6 +345,11 @@ class SerialSource:
                 attrs[0] = 0
                 attrs[1] = 0
                 termios.tcsetattr(fd, termios.TCSANOW, attrs)
+                if sys.platform == "darwin":
+                    try:
+                        fcntl.ioctl(fd, 0x80045402, struct.pack("I", 921600))
+                    except OSError:
+                        pass
                 os.write(fd, b"STREAM\n")
 
                 buf = bytearray()
